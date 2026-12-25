@@ -1,0 +1,133 @@
+//
+//  TableEditor.swift
+//  PlumaPlot
+//
+
+import SwiftUI
+
+/// The cells of a table, with its best-fit line below.
+struct TableEditor: View {
+    /// Its place in the list, counting from 1.
+    let number: Int
+    @Binding var function: PlottedFunction
+    let table: DataTable
+    @FocusState.Binding var focusedID: UUID?
+    let onShowPoints: () -> Void
+
+    private static let rowHeight = 27.0
+    /// Longer tables scroll.
+    private static let maximumVisibleRowCount = 8
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(["x", "y"], id: \.self) { name in
+                        Text(name)
+                            .italic()
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: Self.rowHeight)
+                .accessibilityHidden(true)
+                rows
+            }
+            .background { RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(0.04)) }
+            .overlay {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12))
+            }
+
+            HStack {
+                Toggle("Best-Fit Line", isOn: Binding {
+                    table.showsLine
+                } set: {
+                    function.table?.showsLine = $0
+                })
+                .toggleStyle(.checkbox)
+                .help("Draw the straight line closest to the points")
+                Spacer()
+                Button("Show All Points", systemImage: "viewfinder", action: onShowPoints)
+                    .labelStyle(.iconOnly)
+                    .disabled(function.points.isEmpty)
+                    .help("Move and zoom the graph to these points")
+            }
+            .font(.callout)
+
+            if let fit = function.fit, let statement = function.statement {
+                VStack(alignment: .leading, spacing: 4) {
+                    FormulaView(statement: statement)
+                        .accessibilityElement()
+                        .accessibilityLabel("Best-fit line")
+                        .accessibilityValue(fit.text)
+                    if let text = fit.determinationText {
+                        Text(text)
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .help("How well the line fits. 1 means that all points are on it.")
+                    }
+                }
+                .textSelection(.enabled)
+            }
+        }
+        // Return moves in the table, rather than to the next function.
+        .submitScope()
+    }
+
+    private var rows: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(table.rows.enumerated()), id: \.element.id) { index, row in
+                        VStack(spacing: 0) {
+                            Divider()
+                            HStack(spacing: 0) {
+                                field(for: row.x, name: "x", index: index)
+                                Divider()
+                                field(for: row.y, name: "y", index: index)
+                            }
+                        }
+                        .frame(height: Self.rowHeight)
+                    }
+                }
+            }
+            .frame(
+                height: Self.rowHeight
+                    * Double(min(table.rows.count, Self.maximumVisibleRowCount))
+            )
+            .scrollDisabled(table.rows.count <= Self.maximumVisibleRowCount)
+            .onChange(of: focusedID) {
+                guard let focusedID,
+                      let row = table.rows.first(where: { [$0.x.id, $0.y.id].contains(focusedID) })
+                else { return }
+                proxy.scrollTo(row.id)
+            }
+        }
+    }
+
+    private func field(for cell: DataTable.Cell, name: String, index: Int) -> some View {
+        let isInvalid = function.invalidCells.contains(cell.id)
+        return TextField("", text: Binding {
+            cell.text
+        } set: { text in
+            function.table?.setText(text, of: cell.id)
+            // Below what was pasted. Otherwise the field may go on showing all of it.
+            if focusedID == cell.id, text.contains(where: { $0 == "\t" || $0.isNewline }) {
+                focusedID = function.fieldID
+            }
+        })
+        .textFieldStyle(.plain)
+        .autocorrectionDisabled()
+        .multilineTextAlignment(.center)
+        .font(.body.monospacedDigit())
+        .foregroundStyle(isInvalid ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+        .focused($focusedID, equals: cell.id)
+        .onSubmit { focusedID = table.cell(below: cell.id) ?? cell.id }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(.rect)
+        .onTapGesture { focusedID = cell.id }
+        .accessibilityLabel("Table \(number), row \(index + 1), \(name)")
+        .accessibilityHint(isInvalid ? "Not a number" : "")
+    }
+}

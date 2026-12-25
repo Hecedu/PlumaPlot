@@ -1,0 +1,77 @@
+//
+//  FormulaView.swift
+//  PlumaPlot
+//
+
+import SwiftUI
+
+/// A typeset function or equation. Shrinks a little to fit, then scrolls sideways.
+struct FormulaView: View {
+    let statement: MathStatement
+    @ScaledMetric(relativeTo: .title3) private var fontSize = 18.0
+
+    private static let smallestScale = 0.8
+
+    var body: some View {
+        let box = MathTypesetter.box(for: statement, fontSize: fontSize)
+        ViewThatFits(in: .horizontal) {
+            FormulaShape(box: box, fontSize: fontSize)
+            FormulaShape(box: box, fontSize: fontSize, scale: 0.9)
+            FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale)
+            ScrollView(.horizontal) {
+                FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale)
+            }
+            .scrollIndicators(.never)
+            .alignmentGuide(.firstTextBaseline) { _ in
+                FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale).baseline
+            }
+        }
+    }
+}
+
+private struct FormulaShape: View {
+    let box: MathBox
+    let fontSize: CGFloat
+    var scale: CGFloat = 1
+
+    /// Room for italics that lean out of their box.
+    private static let margin: CGFloat = 2
+
+    /// At least a line of text tall, so the row doesn't jump as letters come and go.
+    private var ascent: CGFloat { max(box.ascent, 0.75 * fontSize) * scale }
+    private var descent: CGFloat { max(box.descent, 0.25 * fontSize) * scale }
+
+    /// Distance from the top of the view.
+    var baseline: CGFloat { ascent + Self.margin }
+
+    var body: some View {
+        Path(box.path)
+            .applying(CGAffineTransform(
+                a: scale, b: 0, c: 0, d: -scale, tx: Self.margin, ty: baseline
+            ))
+            // The text field's color. The primary color fades in a sidebar of an inactive window.
+            .fill(Color(nsColor: .textColor))
+            .frame(
+                width: box.width * scale + 2 * Self.margin,
+                height: ascent + descent + 2 * Self.margin,
+                alignment: .topLeading
+            )
+            .alignmentGuide(.firstTextBaseline) { _ in baseline }
+    }
+}
+
+#Preview {
+    VStack(alignment: .leading, spacing: 16) {
+        ForEach([
+            "f(x) = sqrt(x^2+1)/2", "y = e^(-x^2/2)/sqrt(2pi)", "sin^2(x) + cos 2x",
+            "log2(x) - abs(x/3)", "cbrt(x) * floor(x)", "x^2 = 9", "x^2 + y^2 = 9",
+            "1/(1+1/(1+1/x))", "x^2 for 0 < x < 3", "(cos(t), sin(t)/2) for 0 < t < pi",
+            "-x for x < 0, x^2/2 for x < 2, 1 otherwise",
+        ], id: \.self) { text in
+            if let statement = try? MathStatement(parsing: text) {
+                FormulaView(statement: statement)
+            }
+        }
+    }
+    .padding()
+}
