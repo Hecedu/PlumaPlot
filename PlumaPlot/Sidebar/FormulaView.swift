@@ -8,6 +8,8 @@ import SwiftUI
 /// A typeset function or equation. Shrinks a little to fit, then scrolls sideways.
 struct FormulaView: View {
     let statement: MathStatement
+    /// What was typed, shown as a tooltip if the formula doesn't fit.
+    var text: String?
     @ScaledMetric(relativeTo: .title3) private var fontSize = 18.0
 
     private static let smallestScale = 0.8
@@ -22,6 +24,7 @@ struct FormulaView: View {
                 FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale)
             }
             .scrollIndicators(.never)
+            .help(text ?? "")
             .alignmentGuide(.firstTextBaseline) { _ in
                 FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale).baseline
             }

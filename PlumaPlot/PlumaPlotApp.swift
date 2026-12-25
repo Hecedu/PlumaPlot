@@ -15,5 +15,11 @@ struct PlumaPlotApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 700)
+        .commands {
+            ModeCommands()
+            FunctionCommands()
+            // Shows and hides the sidebar from the View menu.
+            InspectorCommands()
+        }
     }
 }

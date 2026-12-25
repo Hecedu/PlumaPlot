@@ -11,6 +11,15 @@ import SwiftUI
 @MainActor final class WindowReference {
     fileprivate(set) weak var window: NSWindow?
 
+    /// For everything but the typing in the active text field, which has its own.
+    var undoManager: UndoManager? { window?.undoManager }
+
+    /// Makes the active text field forget what was typed, once it can be undone in the window.
+    func forgetTyping() {
+        guard let typing = activeTextEditor?.undoManager, typing !== undoManager else { return }
+        typing.removeAllActions()
+    }
+
     /// Edits the text field that has the focus, if any.
     var activeTextEditor: NSTextView? {
         guard let editor = window?.firstResponder as? NSTextView, editor.isEditable else { return nil }
@@ -44,6 +53,10 @@ struct WindowReader: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             reference.window = window
+            // Once the window is complete.
+            Task { [weak self] in
+                if let window = self?.window { UndoResponder.install(in: window) }
+            }
         }
     }
 }

@@ -5,6 +5,14 @@
 
 import SwiftUI
 
+/// How a function looks on the graph.
+struct CurveStyle: Equatable {
+    var colorIndex: Int
+    var customColor: Color?
+    var thickness: Double
+    var lineStyle: LineStyle
+}
+
 /// One row of the sidebar: what the user typed, and how it appears on the graph.
 struct PlottedFunction: Identifiable {
     let id = UUID()
@@ -23,6 +31,24 @@ struct PlottedFunction: Identifiable {
         set { chosenLineStyle = newValue }
     }
     private var chosenLineStyle = LineStyle.solid
+
+    /// All of how it looks.
+    var style: CurveStyle {
+        get {
+            CurveStyle(
+                colorIndex: colorIndex, customColor: customColor, thickness: thickness,
+                lineStyle: chosenLineStyle
+            )
+        }
+        set {
+            // Resets the custom color.
+            colorIndex = newValue.colorIndex
+            customColor = newValue.customColor
+            thickness = newValue.thickness
+            chosenLineStyle = newValue.lineStyle
+        }
+    }
+
     var isVisible = true
     var text = "" {
         didSet { parse() }
@@ -36,6 +62,15 @@ struct PlottedFunction: Identifiable {
     var noteText: String?
     var isNote: Bool { noteText != nil }
 
+    /// What the menus and VoiceOver call it.
+    var kind: String {
+        if isNote { return "Text" }
+        if table != nil { return "Table" }
+        return slider == nil ? "Function" : "Slider"
+    }
+    /// Sliders and notes have nothing on the graph to hide or give a color.
+    var isDrawable: Bool { !isNote && slider == nil }
+
     /// What the graph depends on, besides the sliders.
     struct Content: Equatable {
         let text: String
@@ -43,6 +78,22 @@ struct PlottedFunction: Identifiable {
     }
 
     var content: Content { Content(text: text, table: table) }
+
+    /// Everything that is typed in its row.
+    struct Typing: Equatable {
+        var text = ""
+        var table: DataTable?
+        var noteText: String?
+    }
+
+    var typing: Typing {
+        get { Typing(text: text, table: table, noteText: noteText) }
+        set {
+            text = newValue.text
+            table = newValue.table
+            noteText = newValue.noteText
+        }
+    }
 
     /// The function, or the best-fit line of a table.
     private(set) var statement: MathStatement?
@@ -217,17 +268,6 @@ extension [PlottedFunction] {
                 parameters: parameters, isRepeated: repeatedIDs.contains(self[index].id)
             )
         }
-    }
-
-    /// Adds the sliders a function needs below it.
-    mutating func addMissingSliders(for id: PlottedFunction.ID) {
-        guard let index = firstIndex(where: { $0.id == id }) else { return }
-        for (offset, name) in self[index].missingParameters.enumerated() {
-            var slider = PlottedFunction.next(after: self)
-            slider.text = "\(name) = 1"
-            insert(slider, at: index + 1 + offset)
-        }
-        updateParameters()
     }
 }
 

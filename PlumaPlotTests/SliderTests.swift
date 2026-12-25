@@ -117,11 +117,12 @@ struct SliderTests {
         ("(a cos(t), b sin(t))", ["a", "b"]), ("(a, b)", ["a", "b"]), ("f(x) = a x", ["a"]),
         ("x for x < a", ["a"]),
     ])
-    func missingSlidersAreOffered(text: String, names: [String]) {
+    func missingSlidersAreOffered(text: String, names: [String]) throws {
         var rows = functions(text, "x")
         #expect(rows[0].missingParameters == names)
         #expect(rows[0].errorMessage?.hasPrefix("No value for ") == true)
-        rows.addMissingSliders(for: rows[0].id)
+        let change = try #require(rows.addingMissingSliders(for: rows[0].id))
+        _ = rows.apply(change)
         #expect(rows.map(\.text) == [text] + names.map { "\($0) = 1" } + ["x"])
         #expect(rows.allSatisfy { $0.errorMessage == nil && $0.statement != nil })
     }

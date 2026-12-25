@@ -4,7 +4,7 @@ import Testing
 @testable import PlumaPlot
 
 /// Traces curves with mouse events, at 60 points per unit, with (0, 0) at (400, 300).
-@MainActor @Suite(.serialized) struct CurveTracingTests {
+@MainActor @Suite(.serialized, .takesTurnsWithWindows) struct CurveTracingTests {
     private static let size = NSSize(width: 800, height: 600)
 
     private let window = NSWindow(

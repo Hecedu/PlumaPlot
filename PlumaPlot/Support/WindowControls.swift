@@ -5,23 +5,27 @@
 
 import SwiftUI
 
-/// Zooms and centers the graph.
+/// Zooms and centers the graph or a fractal.
 struct ZoomControls: View {
-    @Binding var viewport: GraphViewport
+    /// Called with a zoom factor.
+    let onZoom: (Double) -> Void
+    /// Called by the middle button.
+    let onHome: () -> Void
+    var homeHelp = "Center on the origin"
     @Environment(\.appearsActive) private var appearsActive
 
     var body: some View {
         HStack(spacing: 0) {
             button("Zoom Out", systemImage: "minus.magnifyingglass", key: "-") {
-                viewport.zoom(by: 1 / 1.5)
+                onZoom(1 / 1.5)
             }
             .help("Zoom out (⌘−)")
             button("Reset View", systemImage: "scope", key: "0") {
-                viewport = GraphViewport()
+                onHome()
             }
-            .help("Center on the origin (⌘0)")
+            .help("\(homeHelp) (⌘0)")
             button("Zoom In", systemImage: "plus.magnifyingglass", key: "=") {
-                viewport.zoom(by: 1.5)
+                onZoom(1.5)
             }
             .help("Zoom in (⌘=)")
         }
@@ -57,13 +61,26 @@ struct PanelButtons: View {
             .keyboardShortcut("f")
             .help(isSearchPresented ? "Close search (⌘F)" : "Find points on a curve (⌘F)")
 
-            Button { isSidebarPresented.toggle() } label: {
-                GlassButtonLabel(title: "Functions", systemImage: "sidebar.trailing")
-            }
-            .help(isSidebarPresented ? "Hide functions" : "Show functions")
+            SidebarButton(title: "Functions", isSidebarPresented: $isSidebarPresented)
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
+    }
+}
+
+/// Opens and closes the sidebar.
+struct SidebarButton: View {
+    /// What the sidebar has.
+    let title: String
+    @Binding var isSidebarPresented: Bool
+
+    var body: some View {
+        Button { isSidebarPresented.toggle() } label: {
+            GlassButtonLabel(title: title, systemImage: "sidebar.trailing")
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .help(isSidebarPresented ? "Hide \(title.lowercased())" : "Show \(title.lowercased())")
     }
 }
 
@@ -81,9 +98,8 @@ struct GlassButtonLabel: View {
 }
 
 #Preview {
-    @Previewable @State var viewport = GraphViewport()
     HStack {
-        ZoomControls(viewport: $viewport)
+        ZoomControls(onZoom: { _ in }, onHome: {})
         PanelButtons(isSearchPresented: .constant(false), isSidebarPresented: .constant(true))
     }
     .padding()

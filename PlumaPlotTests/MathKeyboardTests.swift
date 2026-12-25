@@ -4,7 +4,7 @@ import Testing
 @testable import PlumaPlot
 
 /// Clicks the math keyboard with mouse events, in the whole window.
-@MainActor @Suite(.serialized) struct MathKeyboardTests {
+@MainActor @Suite(.serialized, .takesTurnsWithWindows) struct MathKeyboardTests {
     private static let size = NSSize(width: 1100, height: 700)
 
     private let window = NSWindow(

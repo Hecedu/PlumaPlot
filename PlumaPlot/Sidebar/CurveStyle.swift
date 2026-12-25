@@ -11,6 +11,9 @@ struct CurveStyleEditor: View {
     @Binding var function: PlottedFunction
     /// Opens the color panel, which stays open after this is gone.
     let onChooseColor: () -> Void
+    /// Called when this goes away if something changed, with how it was before.
+    let onChange: (CurveStyle) -> Void
+    @State private var oldStyle: CurveStyle?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -69,6 +72,10 @@ struct CurveStyleEditor: View {
         .font(.body)
         .padding(16)
         .frame(width: 276)
+        .onAppear { oldStyle = function.style }
+        .onDisappear {
+            if let oldStyle, oldStyle != function.style { onChange(oldStyle) }
+        }
     }
 
     private func swatch(
@@ -148,5 +155,5 @@ struct SecondaryClickArea: NSViewRepresentable {
 
 #Preview {
     @Previewable @State var function = PlottedFunction(colorIndex: 0)
-    CurveStyleEditor(function: $function, onChooseColor: {})
+    CurveStyleEditor(function: $function, onChooseColor: {}, onChange: { _ in })
 }

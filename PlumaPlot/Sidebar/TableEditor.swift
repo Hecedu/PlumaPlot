@@ -25,7 +25,7 @@ struct TableEditor: View {
                     ForEach(["x", "y"], id: \.self) { name in
                         Text(name)
                             .italic()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.note)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -49,6 +49,7 @@ struct TableEditor: View {
                 Spacer()
                 Button("Show All Points", systemImage: "viewfinder", action: onShowPoints)
                     .labelStyle(.iconOnly)
+                    .smallButton()
                     .disabled(function.points.isEmpty)
                     .help("Move and zoom the graph to these points")
             }
@@ -56,14 +57,14 @@ struct TableEditor: View {
 
             if let fit = function.fit, let statement = function.statement {
                 VStack(alignment: .leading, spacing: 4) {
-                    FormulaView(statement: statement)
+                    FormulaView(statement: statement, text: fit.text)
                         .accessibilityElement()
                         .accessibilityLabel("Best-fit line")
                         .accessibilityValue(fit.text)
                     if let text = fit.determinationText {
                         Text(text)
                             .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.note)
                             .help("How well the line fits. 1 means that all points are on it.")
                     }
                 }
@@ -120,11 +121,16 @@ struct TableEditor: View {
         .autocorrectionDisabled()
         .multilineTextAlignment(.center)
         .font(.body.monospacedDigit())
-        .foregroundStyle(isInvalid ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
         .focused($focusedID, equals: cell.id)
         .onSubmit { focusedID = table.cell(below: cell.id) ?? cell.id }
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Red text would be hard to read, and look like any other without seeing colors.
+        .overlay {
+            if isInvalid {
+                RoundedRectangle(cornerRadius: 4).strokeBorder(.red, lineWidth: 1.5).padding(2)
+            }
+        }
         .contentShape(.rect)
         .onTapGesture { focusedID = cell.id }
         .accessibilityLabel("Table \(number), row \(index + 1), \(name)")

@@ -16,6 +16,23 @@ nonisolated struct GraphViewport: Equatable {
     private(set) var center = CGPoint.zero
     /// Screen points per math unit.
     private(set) var scale = 60.0
+    /// How far it can zoom.
+    private var scaleLimits = Self.scaleRange
+
+    init() {}
+
+    /// Shows all of an area, as large as possible.
+    init(fitting area: CGRect, in size: CGSize, scaleRange: ClosedRange<Double>) {
+        center = CGPoint(x: area.midX, y: area.midY)
+        scaleLimits = scaleRange
+        scale = min(size.width / area.width, size.height / area.height).clamped(to: scaleRange)
+    }
+
+    /// Shows a part of the plane as wide as the view, with the same limits.
+    mutating func show(center: CGPoint, width: Double, in size: CGSize) {
+        moveCenter(to: center)
+        scale = (size.width / width).clamped(to: scaleLimits)
+    }
 
     func screenPoint(x: Double, y: Double, in size: CGSize) -> CGPoint {
         CGPoint(
@@ -52,12 +69,12 @@ nonisolated struct GraphViewport: Equatable {
             max(1, size.width - 2 * margin) / (right - left),
             max(1, size.height - 2 * margin) / (top - bottom)
         )
-        if fitting.isFinite { scale = fitting.clamped(to: Self.scaleRange) }
+        if fitting.isFinite { scale = fitting.clamped(to: scaleLimits) }
     }
 
     /// Zooms around the middle of the view.
     mutating func zoom(by factor: Double) {
-        scale = (scale * factor).clamped(to: Self.scaleRange)
+        scale = (scale * factor).clamped(to: scaleLimits)
     }
 
     /// Zooms so that whatever is under `anchor` stays there.

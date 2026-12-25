@@ -8,19 +8,92 @@
 import SwiftUI
 
 struct ContentView: View {
+    @State var mode = AppMode.graph
+    @State private var explorer = FractalExplorer()
     @State private var functions = [PlottedFunction(colorIndex: 0)]
     @State private var viewport = GraphViewport()
     @State private var isSidebarPresented = true
     @State private var search = GraphSearch()
     @State private var isSearchPresented = false
+    /// The size of the graph, or of the large fractal in its place.
     @State private var graphSize = CGSize.zero
     /// The result under the pointer in the search panel.
     @State private var hoveredPoint: SearchPoint?
     /// The result last centered on by clicking it.
     @State private var selectedPoint: SearchPoint?
     @State private var editRequest: PlottedFunction.ID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        Group {
+            switch mode {
+            case .graph: graph
+            case .fractal:
+                FractalView(explorer: $explorer) { graphSize = $0 }
+                    .overlay(alignment: .bottomLeading) { bottomControls.padding(12) }
+            }
+        }
+        .frame(minWidth: 360, minHeight: 320)
+        .inspector(isPresented: $isSidebarPresented) {
+            sidebar.inspectorColumnWidth(min: 240, ideal: 300, max: 480)
+        }
+        .focusedSceneValue(\.appMode, $mode)
+    }
+
+    private var bottomControls: some View {
+        HStack(spacing: 8) {
+            switch mode {
+            case .graph:
+                ZoomControls(onZoom: { viewport.zoom(by: $0) }, onHome: { viewport = GraphViewport() })
+            case .fractal:
+                ZoomControls(
+                    onZoom: { factor in
+                        let middle = CGPoint(x: graphSize.width / 2, y: graphSize.height / 2)
+                        explorer.zoom(by: factor, around: middle, in: graphSize, glides: !reduceMotion)
+                    },
+                    onHome: { explorer.goHome(in: graphSize) }, homeHelp: "Show the whole set"
+                )
+            }
+            ModeSwitch(mode: $mode)
+            Spacer(minLength: 0)
+            // They are in the sidebar otherwise.
+            if !isSidebarPresented {
+                switch mode {
+                case .graph: panelButtons
+                case .fractal: fractalSidebarButton
+                }
+            }
+        }
+    }
+
+    private var sidebar: some View {
+        ZStack {
+            // Only hidden in the other mode, so that it stays as it was left.
+            FunctionSidebar(
+                functions: $functions, editRequest: $editRequest, note: note(for:),
+                onShowPoints: { viewport.show($0, in: graphSize) },
+                onReveal: {
+                    mode = .graph
+                    isSidebarPresented = true
+                }
+            ) {
+                panelButtons
+            }
+            .opacity(mode == .graph ? 1 : 0)
+            .disabled(mode != .graph)
+            .accessibilityHidden(mode != .graph)
+
+            if mode == .fractal {
+                FractalSidebar(explorer: $explorer, size: graphSize) { fractalSidebarButton }
+            }
+        }
+    }
+
+    private var fractalSidebarButton: some View {
+        SidebarButton(title: "Settings", isSidebarPresented: $isSidebarPresented)
+    }
+
+    @ViewBuilder private var graph: some View {
         let analyzer = CurveAnalyzer(viewport: viewport, size: graphSize)
         let outcome = isSearchPresented && graphSize != .zero
             ? search.outcome(in: functions, viewport: viewport, size: graphSize)
@@ -47,15 +120,7 @@ struct ContentView: View {
             .onGeometryChange(for: CGSize.self, of: \.size) { graphSize = $0 }
             // Behind the window's buttons. Everything on top of the graph stays clear of them.
             .ignoresSafeArea(edges: .top)
-            .frame(minWidth: 360, minHeight: 320)
-            .overlay(alignment: .bottomLeading) {
-                ZoomControls(viewport: $viewport)
-                    .padding(12)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                // They are in the sidebar otherwise.
-                if !isSidebarPresented { panelButtons.padding(12) }
-            }
+            .overlay(alignment: .bottomLeading) { bottomControls.padding(12) }
             .overlay(alignment: .topLeading) {
                 if isSearchPresented {
                     SearchPanel(
@@ -85,15 +150,6 @@ struct ContentView: View {
                 functions.updateParameters()
                 search.releaseResults()
             }
-            .inspector(isPresented: $isSidebarPresented) {
-                FunctionSidebar(
-                    functions: $functions, editRequest: $editRequest, note: note(for:),
-                    onShowPoints: { viewport.show($0, in: graphSize) }
-                ) {
-                    panelButtons
-                }
-                    .inspectorColumnWidth(min: 240, ideal: 300, max: 480)
-            }
     }
 
     private var panelButtons: some View {
@@ -102,7 +158,8 @@ struct ContentView: View {
 
     /// Explains why an equation or inequality isn't on the graph.
     private func note(for function: PlottedFunction) -> String? {
-        guard graphSize != .zero else { return nil }
+        // The hidden sidebar would ask for it whenever the pointer moves over a fractal.
+        guard mode == .graph, graphSize != .zero else { return nil }
         let isMissing = switch function.statement {
         case .equation(let equation):
             EquationSolver(viewport: viewport, size: graphSize).solutions(of: equation).isEmpty

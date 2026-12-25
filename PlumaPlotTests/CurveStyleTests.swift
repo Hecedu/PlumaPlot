@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import PlumaPlot
 
-@MainActor @Suite(.serialized) struct CurveStyleTests {
+@MainActor @Suite(.serialized, .takesTurnsWithWindows) struct CurveStyleTests {
     private func function(
         _ text: String, thickness: Double = 2, lineStyle: LineStyle = .solid
     ) -> PlottedFunction {
@@ -209,6 +209,10 @@ import Testing
         window.setContentSize(size)
         window.makeKeyAndOrderFront(nil)
         try await Task.sleep(for: .milliseconds(400))
+        // Takes longer while other tests keep the processor busy.
+        for _ in 0..<50 where !(window.firstResponder is NSTextView) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText("x", replacementRange: editor.selectedRange())
         try await Task.sleep(for: .milliseconds(200))

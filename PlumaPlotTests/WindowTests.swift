@@ -64,7 +64,7 @@ import Testing
         defer { window.close() }
         let content = try #require(window.contentView)
         #expect(hasTextField(in: content))
-        try await drag(window, x: 1080, y: 22, step: 0)
+        try await drag(window, x: 1069, y: 22, step: 0)
         #expect(!hasTextField(in: content))
         #expect(!window.wasMoved)
     }
