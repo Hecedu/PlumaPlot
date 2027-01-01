@@ -70,7 +70,14 @@ extension NSView {
     /// - Parameter name: Keeps the picture in the results of the tests, to look at it.
     @discardableResult func picture(named name: String? = nil) throws -> NSBitmapImageRep {
         layoutSubtreeIfNeeded()
-        let picture = try #require(bitmapImageRepForCachingDisplay(in: bounds))
+        // Two pixels per point on any screen. The Macs that test on GitHub only have one.
+        let colorSpace = try #require(bitmapImageRepForCachingDisplay(in: bounds)).colorSpace
+        let picture = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )?.retagging(with: colorSpace))
+        picture.size = bounds.size
         cacheDisplay(in: bounds, to: picture)
         if let name {
             let png = try #require(picture.representation(using: .png, properties: [:]))
