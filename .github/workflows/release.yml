@@ -1,0 +1,284 @@
+# Releases version 1.2.0 when the branch release/1.2.0 is pushed. See docs/releasing.md.
+name: Release
+
+on:
+  push:
+    branches: ['release/**']
+
+permissions:
+  contents: read
+
+# A fix pushed to the branch takes the place of the release in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      version: ${{ steps.check.outputs.version }}
+      previous: ${{ steps.check.outputs.previous }}
+      signed: ${{ steps.check.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the version and the secrets
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_NETLIFY_BUILD_HOOK: ${{ secrets.NETLIFY_BUILD_HOOK != '' }}
+          HAS_CERTIFICATE: ${{ secrets.CERTIFICATE != '' }}
+          HAS_CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD != '' }}
+          HAS_NOTARY_KEY: ${{ secrets.NOTARY_KEY != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID != '' }}
+        run: |
+          version=${GITHUB_REF_NAME#release/}
+          if ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The branch has to be named like release/1.2.0."
+            exit 1
+          fi
+          tag=v$version
+
+          if git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null; then
+            if gh release view "$tag" > /dev/null; then
+              echo "::notice::$version is released already. Another change needs a new version."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::There is a tag $tag without a release. Delete the tag to release $version."
+            exit 1
+          fi
+
+          missing_of() {
+            local secret has
+            for secret in "$@"; do
+              has=HAS_$secret
+              [[ ${!has} == true ]] || echo "$secret"
+            done
+          }
+          # Without any of those from Apple, the app is released unsigned. With only some, something went wrong.
+          apple=(CERTIFICATE CERTIFICATE_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID)
+          missing=$(missing_of ANTHROPIC_API_KEY NETLIFY_BUILD_HOOK)
+          missing_apple=$(missing_of "${apple[@]}")
+          signed=true
+          if [[ $missing_apple == "$(printf '%s\n' "${apple[@]}")" ]]; then
+            echo "::notice::There is no certificate from Apple, so $version won't be signed or notarized."
+            signed=false
+          else
+            missing="$missing $missing_apple"
+          fi
+          missing=$(xargs <<< "$missing")
+          if [[ -n $missing ]]; then
+            echo "::error::Secrets are missing: $missing. See docs/releasing.md."
+            exit 1
+          fi
+
+          # The highest version below this one. It doesn't have to be in the history of this branch.
+          previous=$({ git tag --list 'v[0-9]*.[0-9]*.[0-9]*'; echo "$tag"; } | sort -V | grep -Fx -B1 "$tag" | head -n 1)
+          [[ $previous != "$tag" ]] || previous=
+          {
+            echo "release=true"
+            echo "version=$version"
+            echo "previous=$previous"
+            echo "signed=$signed"
+          } >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Tests
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    uses: ./.github/workflows/tests.yml
+
+  changelog:
+    name: Changelog
+    needs: [check, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code@2.1.352
+      # It can only read: no editing, no publishing, and no git commands but these three.
+      - name: Write the changelog
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DISABLE_AUTOUPDATER: 1
+          VERSION: ${{ needs.check.outputs.version }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
+        run: |
+          {
+            cat .github/changelog-prompt.md
+            echo
+            echo "The version to describe is $VERSION."
+            if [[ -n $PREVIOUS ]]; then
+              echo "The last release is the tag $PREVIOUS. Start with: git log $PREVIOUS..HEAD"
+              echo "To compare the code: git diff $PREVIOUS...HEAD"
+            else
+              echo "This is the first release, so describe what the app can do rather than what changed."
+            fi
+          } > "$RUNNER_TEMP/prompt.md"
+
+          status=0
+          claude --print --bare --model claude-opus-5-6 \
+            --tools 'Bash,Read' \
+            --allowedTools 'Bash(git log *)' 'Bash(git diff *)' 'Bash(git show *)' 'Read(./**)' \
+            --permission-mode dontAsk --max-turns 60 --max-budget-usd 5 \
+            --output-format json \
+            --json-schema '{"type":"object","properties":{"changelog":{"type":"string"}},"required":["changelog"]}' \
+            < "$RUNNER_TEMP/prompt.md" > "$RUNNER_TEMP/answer.json" || status=$?
+
+          if [[ $status -ne 0 ]] || ! jq --exit-status --raw-output \
+              'select(.is_error == false) | .structured_output.changelog // "" | select(test("\\S"))' \
+              "$RUNNER_TEMP/answer.json" > notes.md; then
+            echo "::error::Claude didn't write a changelog."
+            cat "$RUNNER_TEMP/answer.json"
+            exit 1
+          fi
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  dmg:
+    name: DMG
+    needs: [check, tests]
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      # In a keychain of its own, with a password that nobody knows. Both are gone with the runner.
+      - name: Add the certificate
+        if: needs.check.outputs.signed == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          umask 077
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(uuidgen)
+          base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+          # The team is in the name, like in: Developer ID Application: Somebody (ABCDE12345)
+          identity=$(security find-identity -v -p codesigning "$keychain" | grep -m 1 'Developer ID Application' || true)
+          if ! [[ $identity =~ \(([A-Z0-9]{10})\) ]]; then
+            echo "::error::CERTIFICATE has no valid Developer ID Application certificate with its private key."
+            exit 1
+          fi
+          echo "SIGNING_TEAM=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+      # Signs and notarizes it if the step before set SIGNING_TEAM.
+      - name: Build the DMG
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          NOTARY_KEY_FILE: ${{ runner.temp }}/notary-key.p8
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: scripts/build-dmg.sh "$VERSION" "$GITHUB_RUN_NUMBER"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dmg
+          path: build/PlumaPlot.dmg
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [check, changelog, dmg]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The branch as it is now: it has the changelog already if this job is run again.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/release
+      - name: Commit the changelog
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- . ':(exclude)CHANGELOG.md'; then
+            echo "::error::The branch has changes that aren't in this DMG. The run for them releases $VERSION."
+            exit 1
+          fi
+          python3 -B scripts/changelog.py CHANGELOG.md "$VERSION" "$(date -u +%F)" "$RUNNER_TEMP/release/notes/notes.md"
+          git add CHANGELOG.md
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit --message "Add the changelog of $VERSION"
+            git push origin "HEAD:$GITHUB_REF"
+          fi
+      # Makes the tag as well, once the DMG is uploaded. The website expects this name of the file.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          SIGNED: ${{ needs.check.outputs.signed }}
+        run: |
+          {
+            cat "$RUNNER_TEMP/release/notes/notes.md"
+            if [[ $SIGNED != true ]]; then
+              printf '\n\n## Opening PlumaPlot the first time\n\n'
+              echo "PlumaPlot isn't notarized by Apple, so macOS blocks it at first. Drag it to Applications and try to" \
+                "open it. Then go to System Settings > Privacy & Security, scroll down and click Open Anyway."
+            fi
+          } > "$RUNNER_TEMP/body.md"
+          gh release create "v$VERSION" "$RUNNER_TEMP/release/dmg/PlumaPlot.dmg" \
+            --target "$(git rev-parse HEAD)" --title "PlumaPlot $VERSION" --notes-file "$RUNNER_TEMP/body.md"
+
+  # Apart from publishing, so that these can be run again on their own.
+  website:
+    name: Website
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Build the website again
+        env:
+          HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: curl --fail --silent --show-error --retry 5 --data '{}' "$HOOK?trigger_title=PlumaPlot+$VERSION"
+
+  merge-back:
+    name: Changelog to main
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          gh pr create --base main --head "$GITHUB_REF_NAME" --title "Release $VERSION" \
+            --body "Brings the changelog of $VERSION, and any fixes made on the release branch, back to main."

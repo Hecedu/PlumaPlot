@@ -1,0 +1,44 @@
+# Runs all tests on each push to main, and before each release (release.yml).
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  tests:
+    name: All tests
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test the scripts
+        run: python3 -B -m unittest discover -s scripts
+
+      # In one process: windows of several would take the keyboard focus from each other. The scheme hides them.
+      # The app is optimized, as drawing fractals takes very long otherwise. The tests aren't: Swift crashes on them.
+      - name: Test the app
+        run: |
+          xcodebuild test -quiet -project PlumaPlot.xcodeproj -scheme PlumaPlot -destination 'platform=macOS' \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Tests.xcresult" \
+            'SWIFT_OPTIMIZATION_LEVEL=$(OPTIMIZATION_$(TARGET_NAME))' \
+            OPTIMIZATION_PlumaPlot=-O OPTIMIZATION_PlumaPlotTests=-Onone \
+            'SWIFT_COMPILATION_MODE=$(MODE_$(TARGET_NAME))' \
+            MODE_PlumaPlot=wholemodule MODE_PlumaPlotTests=singlefile
+
+      - name: Keep the results if a test failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Tests.xcresult
+          path: ${{ runner.temp }}/Tests.xcresult
+          if-no-files-found: ignore
+          retention-days: 14
