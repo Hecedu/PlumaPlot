@@ -143,10 +143,11 @@ nonisolated enum FractalShaderSource {
             return sum(float2(high, 0), float2(rest.x / (2 * high), 0));
         }
 
-        // A power of 2 to multiply a value with, so that its square isn't too large or small.
+        // A power of 2 to multiply a value with, so that its square isn't too large or small. It has to be exact, or
+        // the second half of the product is lost. Not all chips have an exact exp2.
         inline float scale(Value a) {
             float size = max(abs(a.re.x), abs(a.im.x));
-            return size == 0 ? 1 : exp2(-clamp(floor(log2(size)), -120.0f, 120.0f));
+            return size == 0 ? 1 : ldexp(1.0f, -clamp(ilogb(size), -120, 120));
         }
 
         inline Value add(Value a, Value b) { return Value { sum(a.re, b.re), sum(a.im, b.im) }; }
