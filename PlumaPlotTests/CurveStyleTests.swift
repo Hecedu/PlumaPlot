@@ -13,8 +13,7 @@ import Testing
         return function
     }
 
-    /// How many pixels of the graph are blue, like functions without a color of their own.
-    private func bluePixelCount(_ functions: PlottedFunction..., name: String) throws -> Int {
+    private func picture(of functions: [PlottedFunction], named name: String) throws -> NSBitmapImageRep {
         let size = CGSize(width: 400, height: 300)
         let view = GraphView(functions: functions, viewport: .constant(GraphViewport()))
             .frame(width: size.width, height: size.height)
@@ -22,7 +21,12 @@ import Testing
         let host = NSHostingView(rootView: view)
         host.appearance = NSAppearance(named: .aqua)
         host.frame = CGRect(origin: .zero, size: size)
-        let picture = try host.picture(named: name)
+        return try host.picture(named: name)
+    }
+
+    /// How many pixels of the graph are blue, like functions without a color of their own.
+    private func bluePixelCount(_ functions: PlottedFunction..., name: String) throws -> Int {
+        let picture = try picture(of: functions, named: name)
         var count = 0
         for x in 0..<picture.pixelsWide {
             for y in 0..<picture.pixelsHigh {
@@ -109,7 +113,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func dashesOnlyWhatIsInView() throws {
         let clock = ContinuousClock()
         let duration = try clock.measure {
-            _ = try bluePixelCount(function("10^9 sin(100x)", lineStyle: .dotted), name: "steep")
+            _ = try picture(of: [function("10^9 sin(100x)", lineStyle: .dotted)], named: "steep")
         }
         #expect(duration < .seconds(3), "\(duration)")
     }
