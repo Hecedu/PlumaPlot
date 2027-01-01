@@ -34,6 +34,13 @@ jobs:
             'SWIFT_COMPILATION_MODE=$(MODE_$(TARGET_NAME))' \
             MODE_PlumaPlot=wholemodule MODE_PlumaPlotTests=singlefile
 
+      - name: Show why tests failed
+        if: failure()
+        run: |
+          [[ -e $RUNNER_TEMP/Tests.xcresult ]] || exit 0
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Tests.xcresult" |
+            jq --raw-output '.testFailures[] | "\(.testIdentifierString)\n\(.failureText)\n"'
+
       - name: Keep the results if a test failed
         if: failure()
         uses: actions/upload-artifact@v7
