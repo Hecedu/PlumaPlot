@@ -5,26 +5,51 @@
 
 import SwiftUI
 
-/// The Mandelbrot set and the Julia set for one of its points, one large and one small. Drag to pan,
-/// scroll or pinch to zoom, and drag the point or click the Mandelbrot set to move it. Double-click
-/// and hold to zoom in, or out with Option.
+/// The Mandelbrot set, or that of another formula, and the Julia set for one of its points, one large
+/// and one small. Drag to pan, scroll or pinch to zoom, twist with two fingers to turn, and drag the point to
+/// move it, or Command-click where it should go. Double-click and hold to zoom in, or out with Option.
 struct FractalView: View {
     @Binding var explorer: FractalExplorer
-    /// Called with the size of the large picture.
-    var onSizeChange: (CGSize) -> Void = { _ in }
+    /// Called with where the large picture is, and how much of it the sidebar covers.
+    var onAreaChange: (GraphArea) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in
-            let size = geometry.size
-            let viewport = explorer.viewport(in: size)
+            let area = GraphArea(extending: geometry)
+            // The explorer's viewport is for the part in view. Points on screen are the same in all of it.
+            let size = area.visibleSize
+            let viewport = explorer.viewport(in: size).widened(by: area.coveredWidth)
             FractalPicture(
                 set: explorer.largeSet, viewport: viewport, steps: explorer.steps(for: viewport),
-                palette: explorer.palette, point: explorer.c, isExplorable: true,
+                palette: explorer.palette, name: explorer.formula.nameInSentences,
+                point: explorer.c, isExplorable: true,
                 jumpCount: explorer.jumpCount
             )
             // Starts without the picture of the other set.
             .id(explorer.isJuliaLarge)
+            .accessibilityValue(FractalTurn.description(of: viewport.angle))
+            .accessibilityActions {
+                ForEach(FractalTurn.allCases, id: \.self) { turn in
+                    Button(turn.title) { explorer.rotate(turn, in: area, glides: !reduceMotion) }
+                }
+            }
+            .overlay {
+                if explorer.isGridShown {
+                    let topInset = geometry.safeAreaInsets.top
+                    PlaneGrid(
+                        viewport: viewport, variableName: explorer.largeSet.variableName,
+                        coveredWidth: area.coveredWidth,
+                        // Below the switch between the modes.
+                        topInset: topInset + 12 + ModeSwitch.height,
+                        bottomInset: FractalThumbnail.margins.bottom,
+                        coveredFrame: FractalThumbnail.frame(
+                            in: explorer.thumbnailCorner, of: geometry.size,
+                            isHidden: explorer.isThumbnailHidden
+                        ).offsetBy(dx: 0, dy: topInset)
+                    )
+                }
+            }
             .overlay {
                 GraphInput(
                     onPan: { translation in move(in: size) { $0.pan(by: translation) } },
@@ -34,25 +59,34 @@ struct FractalView: View {
                     onZoomStep: { factor, location in
                         explorer.zoom(by: factor, around: location, in: size, glides: !reduceMotion)
                     },
+                    onRotate: { angle, location in
+                        if explorer.twist(by: angle, around: location, in: size) {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                        }
+                    },
+                    onRotateEnd: { explorer.endTwist(around: $0, in: size, glides: !reduceMotion) },
                     isOnCurve: { explorer.isOnPoint($0, in: size) },
                     onTraceStart: { explorer.grabPoint(at: $0, in: size) },
+                    onPlace: { explorer.placePoint(at: $0, in: size) },
                     onTrace: { explorer.movePoint(to: $0, in: size) },
-                    onClick: { explorer.placePoint(at: $0, in: size) },
-                    cursor: explorer.isJuliaLarge ? .openHand : .crosshair,
+                    // The hand is for the point, as on the small picture.
+                    cursor: explorer.isJuliaLarge ? .openHand : .arrow,
                     curveCursor: .openHand, traceCursor: .closedHand,
-                    zoomsWhileHolding: true,
-                    onHoldZoomStart: { explorer.undoPlacing() }
+                    zoomsWhileHolding: true
                 )
+                // The pointer would change over the sidebar.
+                .padding(.trailing, area.coveredWidth)
             }
             .background {
                 if explorer.isGliding {
                     FrameClock { explorer.advanceGlide(by: $0, in: size) }
                 }
             }
+            // Behind the window's buttons and the sidebar. Everything on top of the picture stays clear
+            // of them.
+            .ignoresSafeArea(edges: GraphArea.extendedEdges)
         }
-        .onGeometryChange(for: CGSize.self, of: \.size, action: onSizeChange)
-        // Behind the window's buttons. Everything on top of the picture stays clear of them.
-        .ignoresSafeArea(edges: .top)
+        .onGeometryChange(for: GraphArea.self, of: GraphArea.init(extending:), action: onAreaChange)
         .overlay { FractalThumbnail(explorer: $explorer) }
     }
 
@@ -63,27 +97,15 @@ struct FractalView: View {
     }
 }
 
-/// Reports each frame, with the seconds since the last one.
-private struct FrameClock: View {
-    let onFrame: (Double) -> Void
-
-    var body: some View {
-        TimelineView(.animation) { timeline in
-            Color.clear.onChange(of: timeline.date) { last, date in
-                // Without a jump after the app was busy.
-                onFrame(min(date.timeIntervalSince(last), 0.1))
-            }
-        }
-    }
-}
-
 /// A set at any size. While a new picture is calculated, the last ones are moved and scaled.
 struct FractalPicture: View {
     let set: FractalSet
     let viewport: GraphViewport
     let steps: Int
     let palette: FractalPalette
-    /// Marked, if this is the Mandelbrot set.
+    /// What to call the set, if this is the set of all c.
+    let name: String
+    /// Marked, if this is the set of all c.
     let point: Complex?
     /// Changes when the view goes somewhere else at once, to fade there.
     let jumpCount: Int
@@ -95,12 +117,13 @@ struct FractalPicture: View {
     /// - Parameter isExplorable: Whether it gets moved and zoomed.
     init(
         set: FractalSet, viewport: GraphViewport, steps: Int, palette: FractalPalette,
-        point: Complex? = nil, isExplorable: Bool = false, jumpCount: Int = 0
+        name: String = "", point: Complex? = nil, isExplorable: Bool = false, jumpCount: Int = 0
     ) {
         self.set = set
         self.viewport = viewport
         self.steps = steps
         self.palette = palette
+        self.name = name
         self.point = point
         self.jumpCount = jumpCount
         _painter = State(initialValue: FractalPainter(isExplorable: isExplorable))
@@ -140,18 +163,25 @@ struct FractalPicture: View {
         }
         .accessibilityElement()
         .accessibilityAddTraits(.isImage)
-        .accessibilityLabel(set == .mandelbrot ? "Mandelbrot set" : "Julia set")
+        .accessibilityLabel(set.c == nil ? name : "Julia set")
     }
 
     private func canvas(_ layers: FractalLayers, at viewport: GraphViewport) -> some View {
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
             for layer in layers.visible(at: viewport) {
-                context.draw(
-                    Image(decorative: layer.image, scale: 1), in: layer.frame(on: viewport, in: size)
-                )
+                let image = Image(decorative: layer.image, scale: 1)
+                let frame = layer.frame(on: viewport, in: size), turn = layer.turn(on: viewport)
+                guard turn != 0 else {
+                    context.draw(image, in: frame)
+                    continue
+                }
+                var turned = context
+                turned.translateBy(x: frame.minX, y: frame.minY)
+                turned.rotate(by: .radians(turn))
+                turned.draw(image, in: CGRect(origin: .zero, size: frame.size))
             }
-            if set == .mandelbrot, let point { mark(point, at: viewport, in: context, size: size) }
+            if set.c == nil, let point { mark(point, at: viewport, in: context, size: size) }
         }
     }
 
@@ -159,8 +189,8 @@ struct FractalPicture: View {
         _ point: Complex, at viewport: GraphViewport, in context: GraphicsContext, size: CGSize
     ) {
         let center = viewport.screenPoint(x: point.re, y: point.im, in: size)
-        guard center.x.isFinite, center.y.isFinite else { return }
-        let ring = Path(ellipseIn: CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10))
+        guard center.isFinite else { return }
+        let ring = Path(ellipseIn: CGRect(center: center, radius: 5))
         // Visible on any color.
         context.stroke(ring, with: .color(.black.opacity(0.7)), lineWidth: 4)
         context.stroke(ring, with: .color(.white), lineWidth: 2)

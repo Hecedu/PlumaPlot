@@ -5,22 +5,12 @@ import Testing
 
 struct SliderTests {
     func functions(_ texts: String...) -> [PlottedFunction] {
-        var functions: [PlottedFunction] = []
-        for text in texts {
-            var function = PlottedFunction.next(after: functions)
-            function.text = text
-            functions.append(function)
-        }
-        functions.updateParameters()
+        var functions = PlumaPlotTests.functions(texts)
+        functions.updateSliderValues()
         return functions
     }
 
-    func slider(_ text: String) throws -> SliderDefinition {
-        guard case .slider(let slider) = try MathStatement(parsing: text) else {
-            throw MathExpression.ParseError(message: "Not a slider")
-        }
-        return slider
-    }
+    func slider(_ text: String) throws -> SliderDefinition { try content(of: MathStatement(parsing: text)) }
 
     // MARK: Parsing
 
@@ -30,9 +20,7 @@ struct SliderTests {
         ("c = 100", "c", 100, -100, 100), ("a = 2 for 0 <= a <= 5", "a", 2, 0, 5),
         ("a = 2 {0 < a < 1}", "a", 2, 0, 2), ("t = 0", "t", 0, -10, 10),
     ])
-    func slidersAreRead(
-        text: String, name: String, value: Double, start: Double, end: Double
-    ) throws {
+    func slidersAreRead(text: String, name: String, value: Double, start: Double, end: Double) throws {
         let slider = try slider(text)
         #expect(slider.name == name && slider.value == value)
         #expect(slider.range == start...end)
@@ -44,28 +32,17 @@ struct SliderTests {
         #expect(functions(text)[0].statement != nil)
     }
 
-    @Test(arguments: [
-        ("a = 1/0", "A slider needs a number, like a = 2"),
-        ("a = 2 for a > 0", "Write the range like 0 <= a <= 5"),
-        ("e = 2", "“e” already has a meaning"),
-    ])
-    func mistakesAreExplained(text: String, message: String) {
-        #expect(throws: MathExpression.ParseError(message: message)) {
-            try MathStatement(parsing: text)
-        }
-    }
-
     // MARK: Values
 
     @Test func functionsUseTheValues() throws {
         var rows = functions("y = ax^2 + b", "a = 2", "b = -1")
         #expect(rows[0].expression?.value(at: 3) == 17)
         rows[1].text = "a = 3"
-        rows.updateParameters()
+        rows.updateSliderValues()
         #expect(rows[0].expression?.value(at: 3) == 26)
         rows.remove(at: 2)
-        rows.updateParameters()
-        #expect(rows[0].statement == nil && rows[0].missingParameters == ["b"])
+        rows.updateSliderValues()
+        #expect(rows[0].statement == nil && rows[0].missingSliders == ["b"])
     }
 
     @Test func allKindsOfGraphsUseTheValues() throws {
@@ -93,7 +70,7 @@ struct SliderTests {
         #expect(rows[1].errorMessage == "“a” already has a slider")
         #expect(rows[2].expression?.value(at: 1) == 1)
         rows.remove(at: 0)
-        rows.updateParameters()
+        rows.updateSliderValues()
         #expect(rows[0].errorMessage == nil)
         #expect(rows[1].expression?.value(at: 1) == 5)
     }
@@ -119,7 +96,7 @@ struct SliderTests {
     ])
     func missingSlidersAreOffered(text: String, names: [String]) throws {
         var rows = functions(text, "x")
-        #expect(rows[0].missingParameters == names)
+        #expect(rows[0].missingSliders == names)
         #expect(rows[0].errorMessage?.hasPrefix("No value for ") == true)
         let change = try #require(rows.addingMissingSliders(for: rows[0].id))
         _ = rows.apply(change)
@@ -130,7 +107,7 @@ struct SliderTests {
     @Test(arguments: ["sn(x)", "f(x)", "x +", "x + r", "abx", "a x +", "y = (a x"])
     func otherMistakesGetNoOffer(text: String) {
         let row = functions(text)[0]
-        #expect(row.missingParameters.isEmpty && row.errorMessage != nil)
+        #expect(row.missingSliders.isEmpty && row.errorMessage != nil)
     }
 
     // MARK: Dragging
@@ -152,34 +129,22 @@ struct SliderTests {
 
     @Test func slidersAreNotSearched() {
         var rows = functions("a = 2", "a x")
-        var search = GraphSearch(kind: .value)
-        search.inputText = "3"
-        let size = CGSize(width: 800, height: 600)
-        #expect(search.outcome(in: rows, viewport: GraphViewport(), size: size).points
-            == [SearchPoint(x: 3, y: 6)])
-        search.kind = .maximum
+        #expect(outcome(.value, rows, input: "3").points == [SearchPoint(x: 3, y: 6)])
+        var search = GraphSearch(kind: .maximum)
         search.usesRange = true
-        (search.rangeStart, search.rangeEnd) = ("-1", "1")
+        search.range = TypedRange(start: "-1", end: "1")
         rows[1].text = "a - x^2"
-        rows.updateParameters()
-        search.searchRange(in: rows, viewport: GraphViewport(), size: size)
-        #expect(search.hasRangeResults(in: rows))
+        rows.updateSliderValues()
+        search.searchRange(in: rows, viewport: GraphViewport(), size: viewSize)
+        #expect(search.rangeOutcome(in: rows) != nil)
         rows[0].text = "a = 3"
-        rows.updateParameters()
-        #expect(!search.hasRangeResults(in: rows))
+        rows.updateSliderValues()
+        #expect(search.rangeOutcome(in: rows) == nil)
     }
 
     @Test func newFunctionsSkipSliderColors() {
         var rows = functions("x", "a = 2")
         rows.append(.next(after: rows))
         #expect(rows[2].colorIndex == 1)
-    }
-
-    @Test(arguments: ["a = 2", "a = 1/2 for 0 <= a <= 5"])
-    func inkStaysInBox(text: String) throws {
-        let box = MathTypesetter.box(for: try MathStatement(parsing: text), fontSize: 100)
-        let ink = box.path.boundingBoxOfPath
-        #expect(ink.minX > -15 && ink.maxX < box.width + 1)
-        #expect(ink.maxY < box.ascent + 1 && ink.minY > -box.descent - 1)
     }
 }

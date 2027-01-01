@@ -15,11 +15,32 @@ nonisolated struct MathBox: Equatable {
     /// How far it extends below the baseline.
     var descent: CGFloat = 0
     var path: CGPath = CGMutablePath()
+    /// Where the cursor can go. Only for math that is edited.
+    var rowLayouts: [MathRowLayout] = []
+}
+
+/// A row of a box, and the places in it.
+nonisolated struct MathRowLayout: Equatable {
+    let path: [MathPosition.Step]
+    /// The size of an em.
+    let em: CGFloat
+    /// The left end of its baseline.
+    var origin = CGPoint.zero
+    /// One more than there are symbols, from left to right, relative to the origin.
+    let cursorStops: [CGFloat]
+    let width: CGFloat
+    let ascent: CGFloat
+    let descent: CGFloat
+    let isEmpty: Bool
+
+    var frame: CGRect {
+        CGRect(x: origin.x, y: origin.y - descent, width: width, height: ascent + descent)
+    }
 }
 
 /// Arranges formulas the way TeX does. Distances are in ems unless noted otherwise.
 nonisolated struct MathTypesetter {
-    private enum Style {
+    enum Style {
         case text, script, smallScript
 
         var scale: CGFloat {
@@ -33,101 +54,110 @@ nonisolated struct MathTypesetter {
         var smaller: Style { self == .text ? .script : .smallScript }
     }
 
-    private enum Fence {
-        case parentheses, bars, floor, ceiling
-    }
-
     /// The height of fraction bars and minus signs above the baseline.
-    private static let axis: CGFloat = 0.258
-    private static let ruleThickness: CGFloat = 0.06
-    private static let thinSpace: CGFloat = 0.167
-    private static let mediumSpace: CGFloat = 0.222
-    private static let thickSpace: CGFloat = 0.278
+    static let axis: CGFloat = 0.258
+    static let ruleThickness: CGFloat = 0.06
+    static let thinSpace: CGFloat = 0.167
+    static let thickSpace: CGFloat = 0.278
 
-    private let style: Style
-    private let baseSize: CGFloat
+    var style = Style.text
+    let baseSize: CGFloat
     /// Fractions inside fractions get smaller; the outermost one doesn't.
-    private let isInFraction: Bool
+    var isInFraction = false
+    /// Only for math that is edited, as finished formulas already know what their names are.
+    var vocabulary = MathVocabulary.real
 
     /// The size of an em.
-    private var em: CGFloat { baseSize * style.scale }
-    private var smaller: MathTypesetter {
-        MathTypesetter(style: style.smaller, baseSize: baseSize, isInFraction: isInFraction)
-    }
-
-    static func box(for formula: MathFormula, fontSize: CGFloat) -> MathBox {
-        MathTypesetter(style: .text, baseSize: fontSize, isInFraction: false).formula(formula)
+    var em: CGFloat { baseSize * style.scale }
+    /// Around plus, minus and times. Exponents are set tight.
+    var operatorSpace: CGFloat { style == .text ? 0.222 : 0.08 }
+    var smaller: MathTypesetter {
+        var smaller = self
+        smaller.style = style.smaller
+        return smaller
     }
 
     static func box(for statement: MathStatement, fontSize: CGFloat) -> MathBox {
-        let setter = MathTypesetter(style: .text, baseSize: fontSize, isInFraction: false)
-        return switch statement {
-        case .function(let expression):
-            setter.formula(expression.formula)
-        case .polar(let polar):
-            setter.formula(polar.formula)
-        case .parametric(let curve):
-            setter.pairs(
-                [curve.pair], name: curve.name, parameter: curve.parameter,
-                condition: curve.condition
-            )
-        case .points(let list):
-            setter.pairs(list.pairs, name: list.name)
-        case .slider(let slider):
-            setter.row(
-                [setter.equality([setter.text(slider.name, isItalic: true)], slider.syntax)]
-                    + (slider.condition.map { [setter.space(0.6), setter.condition($0)] } ?? [])
-            )
-        case .equation(let equation):
-            setter.equality([setter.expression(equation.left)], equation.right)
-        case .relation(let relation):
-            setter.equality([setter.expression(relation.left)], relation.right)
-        case .inequality(let inequality):
-            setter.equality(
-                [setter.expression(inequality.left)], sign: inequality.sign.rawValue,
-                inequality.right
-            )
-        }
+        MathTypesetter(baseSize: fontSize).statement(statement)
     }
 
     static func box(for syntax: MathSyntax, fontSize: CGFloat) -> MathBox {
-        MathTypesetter(style: .text, baseSize: fontSize, isInFraction: false).expression(syntax)
+        MathTypesetter(baseSize: fontSize).expression(syntax)
     }
 
     // MARK: Structure
+
+    private func statement(_ statement: MathStatement) -> MathBox {
+        switch statement {
+        case .function(let expression):
+            formula(expression.formula)
+        case .polar(let polar):
+            formula(polar.formula)
+        case .parametric(let curve):
+            tuples(curve.formula)
+        case .points(let list):
+            tuples(list.formula)
+        case .slider(let slider):
+            row(
+                [equality([text(slider.name, isItalic: true)], slider.syntax)]
+                    + (slider.condition.map { [space(0.6), condition($0)] } ?? [])
+            )
+        case .equation(let equation):
+            comparison(equation.left, .equal, equation.right)
+        case .relation(let relation):
+            comparison(relation.left, .equal, relation.right)
+        case .inequality(let inequality):
+            comparison(inequality.left, inequality.sign, inequality.right)
+        case .space(.function(let function)):
+            formula(function.formula)
+        case .space(.cylindrical(let function)):
+            formula(function.formula)
+        case .space(.spherical(let function)):
+            formula(function.formula)
+        case .space(.curve(let curve)):
+            tuples(curve.formula)
+        case .space(.surface(let surface)):
+            tuples(surface.formula)
+        case .space(.points(let list)):
+            tuples(list.formula)
+        case .space(.equation(let equation)):
+            comparison(equation.left, .equal, equation.right)
+        case .space(.inequality(let inequality)):
+            comparison(inequality.left, inequality.sign, inequality.right)
+        }
+    }
 
     private func formula(_ formula: MathFormula) -> MathBox {
         equality(name(formula.name, parameter: formula.parameter), formula.body)
     }
 
     private func name(_ name: String, parameter: String?) -> [MathBox] {
-        let parameter = parameter.map { fenced(text($0, isItalic: true), in: .parentheses) }
-        return [text(name, isItalic: true)] + (parameter.map { [$0] } ?? [])
+        [text(name, isItalic: true)]
+            + (parameter.map { [fenced(text($0, isItalic: true), in: .parentheses)] } ?? [])
     }
 
-    private func equality(
-        _ left: [MathBox], sign: String = "=", _ right: MathSyntax
-    ) -> MathBox {
-        row(left + [spaced(sign), expression(right)])
+    private func equality(_ left: [MathBox], _ right: MathSyntax) -> MathBox {
+        row(left + [spaced(.equal), expression(right)])
     }
 
-    private func spaced(_ sign: String) -> MathBox {
-        row([space(Self.thickSpace), text(sign), space(Self.thickSpace)])
+    private func comparison(_ left: MathSyntax, _ sign: MathSign, _ right: MathSyntax) -> MathBox {
+        row([expression(left), spaced(sign), expression(right)])
     }
 
-    /// Points, or the coordinates of a curve.
-    private func pairs(
-        _ pairs: [MathPair], name: String?, parameter: String? = nil,
-        condition: MathCondition? = nil
-    ) -> MathBox {
+    private func spaced(_ sign: MathSign) -> MathBox {
+        row([space(Self.thickSpace), text(sign.rawValue), space(Self.thickSpace)])
+    }
+
+    /// Points, or the coordinates of a curve or surface.
+    private func tuples(_ formula: TupleFormula) -> MathBox {
         let comma = row([text(","), space(0.25)])
-        var boxes = name.map { self.name($0, parameter: parameter) + [spaced("=")] } ?? []
-        for (index, pair) in pairs.enumerated() {
+        var boxes = formula.name.map { name($0, parameter: formula.parameter) + [spaced(.equal)] } ?? []
+        for (index, tuple) in formula.tuples.enumerated() {
             if index > 0 { boxes.append(comma) }
-            let content = row([expression(pair.x), comma, expression(pair.y)])
-            boxes.append(fenced(content, in: .parentheses))
+            let parts = tuple.flatMap { [comma, expression($0)] }.dropFirst()
+            boxes.append(fenced(row(Array(parts)), in: .parentheses))
         }
-        if let condition { boxes += [space(0.6), self.condition(condition)] }
+        if let condition = formula.condition { boxes += [space(0.6), self.condition(condition)] }
         return row(boxes)
     }
 
@@ -136,8 +166,8 @@ nonisolated struct MathTypesetter {
         case .number(_, let digits):
             text(digits)
         case .constant(let name):
-            text(["pi": "π", "tau": "τ"][name] ?? name)
-        case .variable(let name), .parameter(let name, _):
+            text(MathAtom.named[name]?.symbol.map(String.init) ?? name)
+        case .variable(let name), .slider(let name, _):
             text(name, isItalic: true)
         case .parentheses(let content):
             fenced(expression(content), in: .parentheses)
@@ -158,36 +188,39 @@ nonisolated struct MathTypesetter {
                 expression(right),
             ])
         case .quotient(let numerator, let denominator):
-            fraction(numerator.withoutParentheses, denominator.withoutParentheses)
+            fraction(
+                fractionPart.expression(numerator.withoutParentheses),
+                over: fractionPart.expression(denominator.withoutParentheses)
+            )
         case .power(let base, let exponent):
             scripts(on: expression(base), above: smaller.expression(exponent.withoutParentheses))
         case .call(let name, let power, let argument):
             call(name, power: power, argument: argument)
         case .pieces(let pieces):
-            pieces.count == 1 ? row(parts(of: pieces[0], gap: 0.6)) : cases(pieces)
+            pieces.count == 1
+                ? row([expression(pieces[0].value), space(0.6), condition(of: pieces[0])]) : cases(pieces)
         }
     }
 
-    /// The value and the condition of a part.
-    private func parts(of piece: MathPiece, gap: CGFloat = 0) -> [MathBox] {
-        let condition = piece.condition.map(condition) ?? text("otherwise")
-        return [expression(piece.value), space(gap), condition]
+    private func condition(of piece: MathPiece) -> MathBox {
+        piece.condition.map(condition) ?? text("otherwise")
     }
 
     private func condition(_ condition: MathCondition) -> MathBox {
-        var boxes = [text("for"), space(0.3), expression(condition.sides[0])]
-        for (sign, side) in zip(condition.signs, condition.sides.dropFirst()) {
-            boxes += [spaced(sign.rawValue), expression(side)]
+        var boxes = [text("for"), space(0.3)]
+        for (index, condition) in condition.all.enumerated() {
+            if index > 0 { boxes += [space(0.3), text("and"), space(0.3)] }
+            boxes.append(expression(condition.sides[0]))
+            for (sign, side) in zip(condition.signs, condition.sides.dropFirst()) {
+                boxes += [spaced(sign), expression(side)]
+            }
         }
         return row(boxes)
     }
 
     /// One part above the other, with a brace in front and the conditions below each other.
     private func cases(_ pieces: [MathPiece]) -> MathBox {
-        let rows = pieces.map { piece in
-            let parts = parts(of: piece)
-            return (value: parts[0], condition: parts[2])
-        }
+        let rows = pieces.map { (value: expression($0.value), condition: condition(of: $0)) }
         // Low rows are still as high as a line of text.
         let heights = rows.map { row in
             (
@@ -215,8 +248,7 @@ nonisolated struct MathTypesetter {
     }
 
     private func binary(_ left: MathSyntax, _ sign: String, _ right: MathSyntax) -> MathBox {
-        // Exponents are set tight.
-        let gap = space(style == .text ? Self.mediumSpace : 0.08)
+        let gap = space(operatorSpace)
         return row([expression(left), gap, text(sign), gap, expression(right)])
     }
 
@@ -224,19 +256,16 @@ nonisolated struct MathTypesetter {
         let exponent = power.map { smaller.expression($0) }
         let content = argument.withoutParentheses
 
-        let symbol: MathBox? = switch name {
-        case "sqrt": root(of: expression(content), index: nil)
-        case "cbrt": root(of: expression(content), index: "3")
-        case "abs": fenced(expression(content), in: .bars)
-        case "floor": fenced(expression(content), in: .floor)
-        case "ceil": fenced(expression(content), in: .ceiling)
+        let symbol: MathBox? = switch MathAtom.named[name] {
+        case .root(let root, _): rooted(expression(content), in: root)
+        case .fenced(let fence, _): fenced(expression(content), in: fence)
         default: nil
         }
         if let symbol { return scripts(on: symbol, above: exponent) }
 
         let base = name.hasPrefix("log") ? name.dropFirst(3) : ""
         let title = scripts(
-            on: text(String(name.dropLast(base.count))),
+            on: text(MathName.titles[name] ?? String(name.dropLast(base.count))),
             above: exponent,
             below: base.isEmpty ? nil : smaller.text(String(base))
         )
@@ -246,21 +275,24 @@ nonisolated struct MathTypesetter {
 
     // MARK: Arrangement
 
-    private func space(_ width: CGFloat) -> MathBox {
+    func space(_ width: CGFloat) -> MathBox {
         MathBox(width: width * em)
     }
 
-    private func row(_ boxes: [MathBox]) -> MathBox {
+    func row(_ boxes: [MathBox]) -> MathBox {
         var builder = BoxBuilder()
         for box in boxes { builder.add(box, x: builder.width) }
         return builder.box
     }
 
-    private func fraction(_ numerator: MathSyntax, _ denominator: MathSyntax) -> MathBox {
-        let part = MathTypesetter(
-            style: isInFraction ? style.smaller : style, baseSize: baseSize, isInFraction: true
-        )
-        let top = part.expression(numerator), bottom = part.expression(denominator)
+    /// For the top and bottom of a fraction.
+    var fractionPart: MathTypesetter {
+        var part = isInFraction ? smaller : self
+        part.isInFraction = true
+        return part
+    }
+
+    func fraction(_ top: MathBox, over bottom: MathBox) -> MathBox {
         let rule = Self.ruleThickness * em, axis = Self.axis * em, gap = 0.14 * em
         let overhang = 0.1 * em, margin = 0.08 * em
         let ruleWidth = max(top.width, bottom.width) + 2 * overhang
@@ -277,24 +309,43 @@ nonisolated struct MathTypesetter {
         return builder.box
     }
 
+    /// With a line above.
+    private func barred(_ content: MathBox) -> MathBox {
+        let rule = Self.ruleThickness * em, margin = 0.04 * em
+        var builder = BoxBuilder()
+        builder.add(content, x: margin)
+        builder.fill(CGRect(
+            x: margin, y: content.ascent + 0.1 * em, width: content.width, height: rule
+        ))
+        builder.width = content.width + 2 * margin
+        return builder.box
+    }
+
     private func scripts(on base: MathBox, above: MathBox?, below: MathBox? = nil) -> MathBox {
         guard above != nil || below != nil else { return base }
         var builder = BoxBuilder()
         builder.add(base)
         let x = base.width + 0.04 * em
         if let above {
-            let rise = max(0.38 * em, base.ascent - 0.32 * em, above.descent + 0.2 * em)
-            builder.add(above, x: x, y: rise)
+            builder.add(above, x: x, y: rise(of: above, on: base))
         }
         if let below {
-            builder.add(below, x: x, y: -max(0.22 * em, base.descent))
+            builder.add(below, x: x, y: -drop(on: base))
         }
         builder.width += 0.04 * em
         return builder.box
     }
 
+    /// How far the baseline of an exponent is above that of its base.
+    func rise(of exponent: MathBox, on base: MathBox) -> CGFloat {
+        max(0.38 * em, base.ascent - 0.32 * em, exponent.descent + 0.2 * em)
+    }
+
+    /// How far the baseline of a lowered part is below that of its base.
+    func drop(on base: MathBox) -> CGFloat { max(0.22 * em, base.descent) }
+
     /// Delimiters are centered on the axis and grow with their contents.
-    private func fenced(_ content: MathBox, in fence: Fence) -> MathBox {
+    func fenced(_ content: MathBox, in fence: MathFence) -> MathBox {
         let axis = Self.axis * em
         let reach = max(content.ascent - axis, content.descent + axis)
         // Slightly tall contents, such as a square, don't need taller delimiters.
@@ -307,6 +358,8 @@ nonisolated struct MathTypesetter {
             builder.add(stretched("(", from: frame.bottom, to: frame.top))
             builder.add(content, x: builder.width)
             builder.add(stretched(")", from: frame.bottom, to: frame.top), x: builder.width)
+        case .overline:
+            return barred(content)
         case .bars, .floor, .ceiling:
             let rule = Self.ruleThickness * em, foot = 0.2 * em, margin = 0.08 * em
             let height = frame.top - frame.bottom
@@ -332,7 +385,7 @@ nonisolated struct MathTypesetter {
         let ink = glyph.path.boundingBoxOfPath
         guard !ink.isEmpty else { return glyph }
         let stretch = (top - bottom) / ink.height
-        let widening = min(max(1, 1 + 0.2 * (stretch - 1)), 1.6)
+        let widening = (1 + 0.2 * (stretch - 1)).clamped(to: 1...1.6)
 
         var builder = BoxBuilder()
         builder.path.addPath(glyph.path, transform: CGAffineTransform(
@@ -344,7 +397,7 @@ nonisolated struct MathTypesetter {
         return builder.box
     }
 
-    private func root(of content: MathBox, index: String?) -> MathBox {
+    func rooted(_ content: MathBox, in root: MathRoot) -> MathBox {
         let rule = Self.ruleThickness * em, gap = 0.12 * em
         // Short contents such as `x` get the same root sign as digits.
         let top = max(content.ascent, 0.62 * em) + gap + rule
@@ -354,9 +407,8 @@ nonisolated struct MathTypesetter {
 
         var builder = BoxBuilder()
         var left = 0.06 * em
-        if let index {
-            let tiny = MathTypesetter(style: .smallScript, baseSize: baseSize, isInFraction: isInFraction)
-            let box = tiny.text(index)
+        if root == .cube {
+            let box = MathTypesetter(style: .smallScript, baseSize: baseSize).text("3")
             builder.add(box, x: left, y: hook + 0.1 * em)
             left = max(left, left + box.width - 0.16 * em)
         }
@@ -388,7 +440,7 @@ nonisolated struct MathTypesetter {
 
     // MARK: Text
 
-    private func text(_ string: String, isItalic: Bool = false) -> MathBox {
+    func text(_ string: String, isItalic: Bool = false) -> MathBox {
         let name = isItalic ? "STIXTwoText-Italic" : "STIXTwoMath-Regular"
         let font = CTFontCreateWithName(name as CFString, em, nil)
         let line = CTLineCreateWithAttributedString(NSAttributedString(
@@ -426,18 +478,25 @@ nonisolated struct MathTypesetter {
 }
 
 /// Collects boxes and shapes, growing to contain them.
-private nonisolated struct BoxBuilder {
+nonisolated struct BoxBuilder {
     let path = CGMutablePath()
+    var rowLayouts: [MathRowLayout] = []
     var width: CGFloat = 0
     var ascent: CGFloat = 0
     var descent: CGFloat = 0
 
     var box: MathBox {
-        MathBox(width: width, ascent: ascent, descent: descent, path: path)
+        MathBox(width: width, ascent: ascent, descent: descent, path: path, rowLayouts: rowLayouts)
     }
 
     mutating func add(_ box: MathBox, x: CGFloat = 0, y: CGFloat = 0) {
         path.addPath(box.path, transform: CGAffineTransform(translationX: x, y: y))
+        rowLayouts += box.rowLayouts.map { layout in
+            var layout = layout
+            layout.origin.x += x
+            layout.origin.y += y
+            return layout
+        }
         width = max(width, x + box.width)
         ascent = max(ascent, box.ascent + y)
         descent = max(descent, box.descent - y)
@@ -453,8 +512,6 @@ private nonisolated struct BoxBuilder {
 
 // MARK: - Spacing
 
-private nonisolated let symbolicFunctions: Set = ["sqrt", "cbrt", "abs", "floor", "ceil"]
-
 private nonisolated extension MathSyntax {
     /// Whether an implicit factor after this one would run into it, as in `sin x cos x`.
     var needsSpaceAfter: Bool {
@@ -462,7 +519,7 @@ private nonisolated extension MathSyntax {
         case .product(_, let right, _): right.needsSpaceAfter
         case .negative(let operand), .positive(let operand): operand.needsSpaceAfter
         case .call(let name, _, let argument):
-            if case .parentheses = argument { false } else { !symbolicFunctions.contains(name) }
+            if case .parentheses = argument { false } else { MathAtom.named[name] == nil }
         default: false
         }
     }
@@ -470,7 +527,7 @@ private nonisolated extension MathSyntax {
     /// Whether this starts with a name that would run into the factor before it, as in `x sin x`.
     var needsSpaceBefore: Bool {
         switch self {
-        case .call(let name, _, _): !symbolicFunctions.contains(name)
+        case .call(let name, _, _): MathAtom.named[name] == nil
         case .power(let base, _): base.needsSpaceBefore
         default: false
         }

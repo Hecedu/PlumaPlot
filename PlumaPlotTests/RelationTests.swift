@@ -5,31 +5,10 @@ import Testing
 
 /// Equations in x and y. At 60 points per unit, with (0, 0) at (400, 300), unless zoomed.
 struct RelationTests {
-    let size = CGSize(width: 800, height: 600)
-
-    func relation(_ text: String) throws -> MathRelation {
-        guard case .relation(let relation) = try MathStatement(parsing: text) else {
-            throw MathExpression.ParseError(message: "Not in x and y")
-        }
-        return relation
-    }
-
-    func contour(_ text: String, zoom: Double = 1) throws -> Contour {
-        var viewport = GraphViewport()
-        viewport.zoom(by: zoom)
-        return ContourFinder(relation: try relation(text), viewport: viewport, size: size).contour()
-    }
-
-    func functions(_ texts: String...) -> [PlottedFunction] {
-        texts.map { text in
-            var function = PlottedFunction(colorIndex: 0)
-            function.text = text
-            return function
-        }
-    }
+    func relation(_ text: String) throws -> MathRelation { try content(of: MathStatement(parsing: text)) }
 
     func length(_ contour: Contour) -> Double {
-        contour.segments.map { hypot($0.end.x - $0.start.x, $0.end.y - $0.start.y) }.reduce(0, +)
+        contour.segments.map { $0.start.distance(to: $0.end) }.reduce(0, +)
     }
 
     // MARK: Parsing
@@ -48,16 +27,16 @@ struct RelationTests {
     func circlesAreRoundAndClosed(zoom: Double) throws {
         let contour = try contour("x^2 + y^2 = 9", zoom: zoom)
         let radius = 180 * zoom
-        for point in contour.segments.flatMap({ [$0.start, $0.end] }) {
+        let ends = contour.segments.flatMap { [$0.start, $0.end] }
+        for point in ends {
             #expect(abs(hypot(point.x - 400, point.y - 300) - radius) < 0.02)
         }
         #expect(abs(length(contour) / (2 * .pi * radius) - 1) < 0.01)
         #expect(contour.dots.isEmpty && contour.areas.isEmpty)
         // Every piece goes on where another ends.
-        let ends = contour.segments.flatMap { [$0.start, $0.end] }
         for (index, end) in ends.enumerated() {
             #expect(ends.enumerated().contains { other, point in
-                other / 2 != index / 2 && hypot(point.x - end.x, point.y - end.y) < 0.05
+                other / 2 != index / 2 && point.distance(to: end) < 0.05
             })
         }
     }
@@ -83,7 +62,7 @@ struct RelationTests {
         let spot = try contour("(x-1)^2 + (y-1)^2 + 1 = 1")
         #expect(spot.dots.count == 1)
         let dot = try #require(spot.dots.first)
-        #expect(hypot(dot.x - 460, dot.y - 240) < 0.001)
+        #expect(dot.distance(to: CGPoint(x: 460, y: 240)) < 0.001)
         for zoom in [0.01, 0.001, 0.0001] {
             #expect(!(try contour("x^2 + y^2 = 9", zoom: zoom).isEmpty))
         }
@@ -112,7 +91,7 @@ struct RelationTests {
     // MARK: Tracing
 
     @Test func circlesAreTracedAllTheWayAround() throws {
-        let tracer = CurveTracer(viewport: GraphViewport(), size: size)
+        let tracer = CurveTracer(viewport: GraphViewport(), size: viewSize)
         let functions = functions("x^2 + y^2 = 9")
         #expect(tracer.grab(at: CGPoint(x: 400, y: 300), in: functions) == nil)
         var trace = try #require(tracer.grab(at: CGPoint(x: 586, y: 300), in: functions))
@@ -128,14 +107,6 @@ struct RelationTests {
     }
 
     // MARK: Searching
-
-    func outcome(
-        _ kind: GraphSearch.Kind, _ functions: [PlottedFunction], input: String = ""
-    ) -> SearchOutcome {
-        var search = GraphSearch(kind: kind)
-        search.inputText = input
-        return search.outcome(in: functions, viewport: GraphViewport(), size: size)
-    }
 
     func expect(
         _ outcome: SearchOutcome, _ expected: [(Double, Double)],
@@ -197,10 +168,7 @@ struct RelationTests {
         "sin(100x) = cos(100y)",
     ])
     func contoursAreFast(text: String) throws {
-        let finder = ContourFinder(
-            relation: try relation(text), viewport: GraphViewport(),
-            size: CGSize(width: 1600, height: 1000)
-        )
+        let finder = try contourFinder(text, size: CGSize(width: 1600, height: 1000))
         let clock = ContinuousClock()
         let time = clock.measure { _ = finder.contour() }
         #expect(time < .seconds(1))

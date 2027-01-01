@@ -18,17 +18,18 @@ How the pictures are calculated:
    fills the view would hide the curves.
 
 Which formulas: only the classic z² + c (picked), rather than higher powers or typed formulas.
+Others were added later, in [fractal formulas](2026-12-25-fractal-formulas-design.md).
 
 ## Behavior
 
-- A Graph/Fractal switch at the bottom of the window, also in the View menu (⌘1 and ⌘2). Each mode
+- A Graph/Fractal switch at the top left, below the window's buttons, also in the View menu (⌘1 and ⌘2). Each mode
   stays as it was left.
 - The Mandelbrot set fills the window, with a small Julia set in the bottom-left corner.
 - The small picture can be dragged to any corner, and goes to the nearest one when let go. Its context
-  menu has the corners too. In the bottom ones it stays above the window's buttons. A button on it hides
+  menu has the corners too. In the bottom ones it stays above the window's buttons, and at the top left below the switch. A button on it hides
   it, and leaves two in the same corner: one to show it again, and one to swap the sets as below.
-- The Julia set is for the marked point c of the Mandelbrot set. Dragging the marker moves it, and so
-  does a click anywhere else. It doesn't follow the pointer otherwise.
+- The Julia set is for the marked point c of the Mandelbrot set. Only dragging the
+  marker moves it, not a click.
 - c starts at 3/16. In 1906, Fatou described two Julia sets of quadratic functions, the first to be
   studied as a whole except for the circle of z². (z + z²) / 2 is z² + 3/16, moved and scaled.
   z² / (z² + 2) is z² + 2, but that is all dust, and outside of the Mandelbrot set.
@@ -41,13 +42,16 @@ Which formulas: only the classic z² + c (picked), rather than higher powers or 
 - Drag to pan, scroll or pinch to zoom. The zoom buttons work as on the graph. Each set keeps its own
   position. The small picture always shows its whole set.
 - Double-clicking and holding the mouse zooms in for as long as it is held, and out with Option. What is
-  under the pointer stays there, also when the pointer moves. The scale doubles twice a second. The
-  first click places the point like any other, which is taken back when the zoom starts.
+  under the pointer stays there, also when the pointer moves. The scale doubles twice a second.
 - The sidebar has, from top to bottom, and without scrolling at the window's default size:
-  - A control that shows which set is the large one, and swaps them.
-  - Places of that set, as small pictures in the current colors: the whole Mandelbrot set and a few
-    well-known parts of it, or a few Julia sets, with the one shown at first among them. The one that
-    is shown has a ring around it until it is left.
+  - A control that shows which set is the large one, and swaps them. Replaced by two pickers in
+    [fractal pickers](2026-12-28-fractal-pickers-design.md), which make the sidebar longer.
+  - Places of that set (for Julia sets changed by
+    [places in Julia sets](2026-12-28-julia-places-design.md)), as small pictures in the current colors: the whole Mandelbrot set and 11 parts
+    of it, or 12 Julia sets, with the one shown at first among them. The one that is shown has a ring
+    around it until it is left. They are on pages of three by two at any width. Sliding two
+    fingers to the side turns the page, as do the buttons below. Each set opens at the page with the
+    place that is shown, or else at the first.
   - The real and imaginary part of c, to read, type, or change in steps. A step is a few pixels at any
     zoom, and ten times that with Shift. Text that isn't a number stays, outlined and with an
     explanation. Otherwise there is a hint on how to drag the point.
@@ -68,7 +72,8 @@ Which formulas: only the classic z² + c (picked), rather than higher powers or 
   and can be abandoned.
 - Drawing never blocks the window. A picture that is out of date is abandoned, and the last one is
   moved and scaled until the next is ready.
-- The graph mode doesn't change, apart from the switch.
+- The graph mode doesn't change, apart from the switch, and later a
+  [button for the grid](2026-12-28-fractal-grid-design.md).
 
 ## Non-goals
 

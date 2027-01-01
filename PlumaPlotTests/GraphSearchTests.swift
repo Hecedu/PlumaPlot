@@ -3,24 +3,15 @@ import Testing
 @testable import PlumaPlot
 
 struct GraphSearchTests {
-    func functions(_ texts: String...) -> [PlottedFunction] {
-        texts.map { text in
-            var function = PlottedFunction(colorIndex: 0)
-            function.text = text
-            return function
-        }
-    }
-
-    func outcome(_ search: GraphSearch, _ functions: [PlottedFunction]) -> SearchOutcome {
-        search.outcome(
-            in: functions, viewport: GraphViewport(), size: CGSize(width: 800, height: 600)
-        )
+    func outcome(
+        _ search: GraphSearch, _ functions: [PlottedFunction], _ viewport: GraphViewport = GraphViewport()
+    ) -> SearchOutcome {
+        search.outcome(in: functions, viewport: viewport, size: viewSize)
     }
 
     @Test func eachKindRunsItsSearch() {
         let functions = functions("x^3 - 3x", "2")
-        var search = GraphSearch()
-        search.kind = .value
+        var search = GraphSearch(kind: .value)
         search.inputText = "2"
         #expect(outcome(search, functions).points == [SearchPoint(x: 2, y: 2)])
         search.kind = .maximum
@@ -34,8 +25,7 @@ struct GraphSearchTests {
     }
 
     @Test func missingInputIsExplained() {
-        var search = GraphSearch()
-        search.kind = .maximum
+        var search = GraphSearch(kind: .maximum)
         #expect(outcome(search, functions("")).message == "Enter a function first")
         #expect(outcome(search, functions("x +")).message == "This function has an error")
         search.kind = .intersection
@@ -81,7 +71,7 @@ struct GraphSearchTests {
 
     @Test func copiedNumbersCanBePastedAnywhere() {
         let point = SearchPoint(x: -1.5, y: 2)
-        let format = CurveAnalyzer(viewport: GraphViewport(), size: size).formatted
+        let format = CurveAnalyzer(viewport: GraphViewport(), size: viewSize).formatted
         #expect(format(point.x) == "−1.5")
         #expect(point.copyText(format: format) == "(-1.5, 2)")
     }
@@ -93,8 +83,8 @@ struct GraphSearchTests {
     ) -> SearchOutcome {
         var search = GraphSearch(kind: .maximum)
         search.usesRange = true
-        (search.rangeStart, search.rangeEnd) = (start, end)
-        search.searchRange(in: functions, viewport: GraphViewport(), size: size)
+        search.range = TypedRange(start: start, end: end)
+        search.searchRange(in: functions, viewport: GraphViewport(), size: viewSize)
         return outcome(search, functions)
     }
 
@@ -110,18 +100,18 @@ struct GraphSearchTests {
 
     @Test func theTypedRangeIsShown() {
         var search = GraphSearch(kind: .minimum)
-        (search.rangeStart, search.rangeEnd) = ("1", "pi/")
+        search.range = TypedRange(start: "1", end: "pi/")
         #expect(search.shownRange(in: functions("x")) == nil)
         search.usesRange = true
         #expect(search.shownRange(in: functions("x"))
             == GraphRange(axis: .horizontal, start: 1, end: nil))
-        search.rangeEnd = "4/2"
+        search.range.end = "4/2"
         #expect(search.shownRange(in: functions("x"))
             == GraphRange(axis: .horizontal, start: 1, end: 2))
         #expect(search.shownRange(in: functions("x = y^2"))
             == GraphRange(axis: .vertical, start: 1, end: 2))
         #expect(search.shownRange(in: functions("")) == nil)
-        search.rangeEnd = "1/0"
+        search.range.end = "1/0"
         #expect(search.shownRange(in: functions("x"))?.end == nil)
         // Other searches don't use the range.
         search.kind = .value
@@ -131,7 +121,7 @@ struct GraphSearchTests {
     /// At 60 points per unit, with (0, 0) at (400, 300).
     @Test func theShownRangeIsPlacedOnTheGraph() {
         func frame(_ axis: MathExpression.Axis, _ start: Double?, _ end: Double?) -> CGRect? {
-            GraphRange(axis: axis, start: start, end: end).frame(in: GraphViewport(), size: size)
+            GraphRange(axis: axis, start: start, end: end).frame(in: GraphViewport(), size: viewSize)
         }
         #expect(frame(.horizontal, 0, 2) == CGRect(x: 400, y: 0, width: 120, height: 600))
         #expect(frame(.vertical, 1, 2) == CGRect(x: 0, y: 180, width: 800, height: 60))
@@ -139,7 +129,7 @@ struct GraphSearchTests {
         #expect(frame(.horizontal, 2, 1) == nil)
         #expect(frame(.horizontal, 2, nil) == nil)
         let edges = GraphRange(axis: .vertical, start: 1, end: nil)
-            .edges(in: GraphViewport(), size: size)
+            .edges(in: GraphViewport(), size: viewSize)
         #expect(edges == [[CGPoint(x: 0, y: 240), CGPoint(x: 800, y: 240)]])
     }
 
@@ -147,14 +137,14 @@ struct GraphSearchTests {
         var functions = functions("x^2", "x")
         var search = GraphSearch(kind: .maximum)
         search.usesRange = true
-        (search.rangeStart, search.rangeEnd) = ("0", "2")
+        search.range = TypedRange(start: "0", end: "2")
         #expect(outcome(search, functions) == SearchOutcome())
-        #expect(!search.hasRangeResults(in: functions))
+        #expect(search.rangeOutcome(in: functions) == nil)
 
-        search.searchRange(in: functions, viewport: GraphViewport(), size: size)
+        search.searchRange(in: functions, viewport: GraphViewport(), size: viewSize)
         let found = SearchOutcome(points: [SearchPoint(x: 2, y: 4)])
         #expect(outcome(search, functions) == found)
-        #expect(search.hasRangeResults(in: functions))
+        #expect(search.rangeOutcome(in: functions) != nil)
         // Moving the view and editing other functions make no difference.
         var viewport = GraphViewport()
         viewport.pan(by: CGSize(width: 5000, height: 0))
@@ -164,7 +154,7 @@ struct GraphSearchTests {
 
         // Text fields write their text back when they lose focus.
         search.page = 1
-        (search.rangeStart, search.rangeEnd) = (search.rangeStart, search.rangeEnd)
+        search.range = TypedRange(start: search.range.start, end: search.range.end)
         (search.kind, search.firstID) = (search.kind, search.firstID)
         search.usesRange = true
         #expect(outcome(search, functions) == found)
@@ -172,8 +162,8 @@ struct GraphSearchTests {
 
         // Results never outlive what they are for.
         let changes: [(inout GraphSearch, inout [PlottedFunction]) -> Void] = [
-            { search, _ in search.rangeStart = "1" },
-            { search, _ in search.rangeEnd = "3" },
+            { search, _ in search.range.start = "1" },
+            { search, _ in search.range.end = "3" },
             { search, _ in search.kind = .minimum },
             { search, functions in search.firstID = functions[1].id },
             { _, functions in functions[0].text = "x^3" },
@@ -215,7 +205,7 @@ struct GraphSearchTests {
         var viewport = GraphViewport()
         viewport.zoom(by: 0.1)
         var search = GraphSearch(kind: .intersection)
-        search.centerOnResult(in: functions, viewport: &viewport, size: size)
+        search.centerOnResult(in: functions, viewport: &viewport, size: viewSize)
         let found = outcome(search, functions, viewport)
         #expect(search.page > 0)
         #expect(found.points[found.indices(onPage: search.page)].contains(SearchPoint(x: 0, y: 0)))
@@ -255,29 +245,25 @@ struct GraphSearchTests {
 
     // MARK: Centering
 
-    let size = CGSize(width: 800, height: 600)
-
     @Test func centersOnTheResultClosestToTheOrigin() {
         let functions = functions("(x - 1)^2", "x + 1")
         var viewport = GraphViewport()
-        var search = GraphSearch()
-        search.kind = .intersection
-        search.centerOnResult(in: functions, viewport: &viewport, size: size)
+        var search = GraphSearch(kind: .intersection)
+        search.centerOnResult(in: functions, viewport: &viewport, size: viewSize)
         #expect(viewport.center == CGPoint(x: 0, y: 1))
     }
 
     @Test func equallyCloseResultsPreferTheFirst() {
         var viewport = GraphViewport()
-        var search = GraphSearch()
-        search.kind = .intersection
-        search.centerOnResult(in: functions("x^2", "2"), viewport: &viewport, size: size)
+        var search = GraphSearch(kind: .intersection)
+        search.centerOnResult(in: functions("x^2", "2"), viewport: &viewport, size: viewSize)
         #expect(viewport.center.x < 0)
     }
 
     @Test func staysPutWithoutAResult() {
         var viewport = GraphViewport()
         var search = GraphSearch(kind: .intersection)
-        search.centerOnResult(in: functions("x", "x + 1"), viewport: &viewport, size: size)
+        search.centerOnResult(in: functions("x", "x + 1"), viewport: &viewport, size: viewSize)
         #expect(viewport == GraphViewport())
     }
 
@@ -292,13 +278,13 @@ struct GraphSearchTests {
         var search = GraphSearch(kind: .intersection)
         let found = outcome(search, functions, viewport)
         let last = try #require(found.points.last)
-        search.center(on: last, viewport: &viewport)
+        search.center(on: last, viewport: &viewport, size: viewSize)
         #expect(viewport.center == CGPoint(x: last.x, y: last.y))
         #expect(outcome(search, functions, viewport) == found)
         #expect(outcome(GraphSearch(kind: .intersection), functions, viewport) != found)
 
         // Picking another result keeps the list as well.
-        search.center(on: try #require(found.points.first), viewport: &viewport)
+        search.center(on: try #require(found.points.first), viewport: &viewport, size: viewSize)
         #expect(outcome(search, functions, viewport) == found)
 
         let centered = viewport
@@ -309,12 +295,42 @@ struct GraphSearchTests {
         #expect(outcome(search, functions, centered) != found)
     }
 
+    /// The sidebar covers the right of the graph. What is under it can't be seen.
+    @Test func onlyThePartInViewIsSearched() {
+        let functions = functions("sin(x)", "0")
+        let viewport = GraphViewport()
+        let search = GraphSearch(kind: .intersection)
+        func last(width: Double) -> Double? {
+            search.outcome(
+                in: functions, viewport: viewport, size: CGSize(width: width, height: viewSize.height)
+            ).points.map(\.x).max()
+        }
+        // The right edge is at 6.67, and then at 10 and 5.
+        #expect(abs((last(width: 800) ?? 0) - 2 * .pi) < 1e-9)
+        #expect(abs((last(width: 1200) ?? 0) - 3 * .pi) < 1e-9)
+        #expect(abs((last(width: 600) ?? 0) - .pi) < 1e-9)
+    }
+
+    /// Closing the sidebar between picking two results, or opening it, which leaves less in view.
+    @Test(arguments: [1100.0, 500]) func resultsStayWhenTheSidebarMoves(width: Double) throws {
+        let functions = functions("sin(x)", "0")
+        var viewport = GraphViewport()
+        var search = GraphSearch(kind: .intersection)
+        let found = outcome(search, functions, viewport), last = try #require(found.points.last)
+        search.center(on: last, viewport: &viewport, size: viewSize)
+
+        let newSize = CGSize(width: width, height: viewSize.height)
+        #expect(search.outcome(in: functions, viewport: viewport, size: newSize) == found)
+        search.center(on: try #require(found.points.first), viewport: &viewport, size: newSize)
+        #expect(search.outcome(in: functions, viewport: viewport, size: newSize) == found)
+    }
+
     @Test func aNewSearchLooksAtTheCurrentView() throws {
         let functions = functions("sin(x)", "0")
         var viewport = GraphViewport()
         var search = GraphSearch(kind: .intersection)
         let last = try #require(outcome(search, functions, viewport).points.last)
-        search.center(on: last, viewport: &viewport)
+        search.center(on: last, viewport: &viewport, size: viewSize)
         search.kind = .maximum
         #expect(outcome(search, functions, viewport)
             == outcome(GraphSearch(kind: .maximum), functions, viewport))
@@ -327,15 +343,9 @@ struct GraphSearchTests {
         var viewport = GraphViewport()
         var search = GraphSearch(kind: kind)
         let found = outcome(search, functions, viewport)
-        search.center(on: try #require(found.points.last), viewport: &viewport)
+        search.center(on: try #require(found.points.last), viewport: &viewport, size: viewSize)
         #expect(outcome(search, functions, viewport) != found)
         #expect(outcome(search, functions, viewport)
             == outcome(GraphSearch(kind: kind), functions, viewport))
-    }
-
-    func outcome(
-        _ search: GraphSearch, _ functions: [PlottedFunction], _ viewport: GraphViewport
-    ) -> SearchOutcome {
-        search.outcome(in: functions, viewport: viewport, size: size)
     }
 }

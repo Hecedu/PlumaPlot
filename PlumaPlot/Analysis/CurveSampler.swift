@@ -4,7 +4,6 @@
 //
 
 import CoreGraphics
-import Foundation
 
 /// Turns a function into the screen-space polylines that draw it.
 nonisolated struct CurveSampler {
@@ -35,19 +34,14 @@ nonisolated struct CurveSampler {
         func append(_ sample: Sample) {
             // Core Graphics misbehaves with astronomically distant points.
             let height = sample.height.clamped(to: -1e5...1e5)
-            current.append(
-                expression.inputAxis == .horizontal
-                    ? CGPoint(x: sample.position, y: height)
-                    : CGPoint(x: height, y: sample.position)
-            )
+            current.append(CGPoint(input: sample.position, value: height, along: expression.inputAxis))
         }
         func finishSegment() {
             if current.count > 1 { segments.append(current) }
             current = []
         }
 
-        let length = expression.inputAxis == .horizontal ? size.width : size.height
-        let positions = positions ?? 0...length
+        let positions = positions ?? 0...size.length(along: expression.inputAxis)
         let first = Int((positions.lowerBound * Self.samplesPerPoint).rounded(.down))
         let last = Int((positions.upperBound * Self.samplesPerPoint).rounded(.up))
         var previous: Sample?
@@ -82,12 +76,11 @@ nonisolated struct CurveSampler {
     }
 
     private func sample(_ expression: MathExpression, at position: Double) -> Sample {
-        let input = viewport.mathPoint(at: CGPoint(x: position, y: position), in: size)
-        let height = switch expression.inputAxis {
-        case .horizontal: viewport.screenPoint(x: 0, y: expression.value(at: input.x), in: size).y
-        case .vertical: viewport.screenPoint(x: expression.value(at: input.y), y: 0, in: size).x
-        }
-        return Sample(position: position, height: height)
+        let axis = expression.inputAxis
+        let place = viewport.mathPoint(at: CGPoint(x: position, y: position), in: size)
+        let value = expression.value(at: place.position(along: axis))
+        let end = viewport.screenPoint(x: value, y: value, in: size)
+        return Sample(position: position, height: end.position(along: axis.other))
     }
 
     /// Looks for a pole or jump between two neighboring samples, returning the points on either side.
@@ -98,7 +91,7 @@ nonisolated struct CurveSampler {
         in expression: MathExpression, from start: Sample, to end: Sample
     ) -> (Sample, Sample)? {
         let gap = abs(end.height - start.height)
-        let limit = expression.inputAxis == .horizontal ? size.height : size.width
+        let limit = size.length(along: expression.inputAxis.other)
         let isOffScreen = max(start.height, end.height) < 0 || min(start.height, end.height) > limit
         guard gap > 2, !isOffScreen else { return nil }
 
@@ -121,15 +114,8 @@ nonisolated struct CurveSampler {
     private func findDomainEdge(
         of expression: MathExpression, defined: Sample, undefined: Sample
     ) -> Sample {
-        var (inside, outside) = (defined, undefined)
-        for _ in 0..<Self.maximumBisections {
-            let middle = sample(expression, at: (inside.position + outside.position) / 2)
-            if middle.isDefined {
-                inside = middle
-            } else {
-                outside = middle
-            }
-        }
-        return inside
+        lastInside(from: defined, to: undefined, steps: Self.maximumBisections, middle: {
+            sample(expression, at: ($0.position + $1.position) / 2)
+        }, isInside: \.isDefined)
     }
 }

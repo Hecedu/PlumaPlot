@@ -5,8 +5,8 @@
 
 import SwiftUI
 
-/// Where the thumbnail can be.
-nonisolated enum FractalCorner: CaseIterable {
+/// Where the thumbnail can be. The names of the cases are in files, so they stay.
+nonisolated enum FractalCorner: String, CaseIterable {
     case topLeft, topRight, bottomLeft, bottomRight
 
     init(nearest point: CGPoint, in size: CGSize) {
@@ -31,17 +31,12 @@ nonisolated enum FractalCorner: CaseIterable {
     }
 
     var alignment: Alignment {
-        switch self {
-        case .topLeft: .topLeading
-        case .topRight: .topTrailing
-        case .bottomLeft: .bottomLeading
-        case .bottomRight: .bottomTrailing
-        }
+        Alignment(horizontal: isLeft ? .leading : .trailing, vertical: isTop ? .top : .bottom)
     }
 }
 
 /// The small set, in a corner of the large one. Drag it to another corner, or drag the point on it if it
-/// is the Mandelbrot set. Leaves its buttons in its place while hidden.
+/// is the Mandelbrot set or another set of all c. Leaves its buttons in its place while hidden.
 struct FractalThumbnail: View {
     @Binding var explorer: FractalExplorer
     /// How far it has been dragged from its corner.
@@ -50,17 +45,25 @@ struct FractalThumbnail: View {
 
     private static let size = CGSize(width: 200, height: 150)
     /// Leaves room for the buttons at the bottom of the window.
-    private static let margins = EdgeInsets(top: 12, leading: 12, bottom: 56, trailing: 12)
+    static let margins = EdgeInsets(top: 12, leading: 12, bottom: 56, trailing: 12)
 
-    /// The middle of the thumbnail while it isn't dragged.
-    static func center(in corner: FractalCorner, of container: CGSize) -> CGPoint {
-        CGPoint(
-            x: corner.isLeft
-                ? margins.leading + size.width / 2
-                : container.width - margins.trailing - size.width / 2,
-            y: corner.isTop
-                ? margins.top + size.height / 2
-                : container.height - margins.bottom - size.height / 2
+    /// The switch between the modes is only at the top left.
+    private static func topMargin(in corner: FractalCorner) -> Double {
+        corner == .topLeft ? margins.top + ModeSwitch.height + 12 : margins.top
+    }
+
+    /// With room for the two buttons that are left while it is hidden.
+    private static let hiddenSize = CGSize(width: 90, height: 40)
+
+    /// Where the thumbnail is while it isn't dragged, or its buttons while it is hidden.
+    static func frame(
+        in corner: FractalCorner, of container: CGSize, isHidden: Bool = false
+    ) -> CGRect {
+        let size = isHidden ? hiddenSize : size
+        return CGRect(
+            x: corner.isLeft ? margins.leading : container.width - margins.trailing - size.width,
+            y: corner.isTop ? topMargin(in: corner) : container.height - margins.bottom - size.height,
+            width: size.width, height: size.height
         )
     }
 
@@ -75,6 +78,7 @@ struct FractalThumbnail: View {
             }
             .transition(.opacity)
             .padding(Self.margins)
+            .padding(.top, Self.topMargin(in: explorer.thumbnailCorner) - Self.margins.top)
             .frame(
                 width: geometry.size.width, height: geometry.size.height,
                 alignment: explorer.thumbnailCorner.alignment
@@ -82,13 +86,13 @@ struct FractalThumbnail: View {
         }
     }
 
-    private var name: String { explorer.isJuliaLarge ? "Mandelbrot Set" : "Julia Set" }
+    private var name: String { explorer.smallSetName }
 
     /// The one to show it again is right in the corner.
     private var hiddenButtons: some View {
         HStack(spacing: 8) {
             if !explorer.thumbnailCorner.isLeft { exploreButton }
-            button("Show \(name)", systemImage: "pip", help: "Show the small picture") {
+            GlassButton(title: "Show \(name)", systemImage: "pip", help: "Show the small picture") {
                 setHidden(false)
             }
             if explorer.thumbnailCorner.isLeft { exploreButton }
@@ -96,14 +100,13 @@ struct FractalThumbnail: View {
     }
 
     private var exploreButton: some View {
-        button(
-            "Explore \(name)", systemImage: "rectangle.2.swap",
+        GlassButton(
+            title: "Explore \(name)", systemImage: "rectangle.2.swap",
             help: explorer.isJuliaLarge
-                ? "Swap to explore the Mandelbrot set"
-                : "Swap to explore this Julia set"
-        ) {
-            explorer.swap()
-        }
+                ? "Swap to explore the \(explorer.formula.nameInSentences)"
+                : "Swap to explore this Julia set",
+            command: .swapSets
+        ) { explorer.swap() }
     }
 
     private func thumbnail(in container: CGSize) -> some View {
@@ -111,7 +114,7 @@ struct FractalThumbnail: View {
         let set = explorer.smallSet, viewport = set.home(in: size)
         return FractalPicture(
             set: set, viewport: viewport, steps: explorer.steps(for: viewport),
-            palette: explorer.palette, point: explorer.c
+            palette: explorer.palette, name: explorer.formula.nameInSentences, point: explorer.c
         )
         .id(explorer.isJuliaLarge)
         .frame(width: size.width, height: size.height)
@@ -122,16 +125,16 @@ struct FractalThumbnail: View {
                     dragDistance.width += $0.width
                     dragDistance.height += $0.height
                 },
-                onZoom: { _, _ in },
                 onPanEnd: { drop(in: container) },
                 isOnCurve: { explorer.isOnPoint($0, in: size, isSmall: true) },
                 onTraceStart: { explorer.grabPoint(at: $0, in: size, isSmall: true) },
+                onPlace: { explorer.placePoint(at: $0, in: size, isSmall: true) },
                 onTrace: { explorer.movePoint(to: $0, in: size, isSmall: true) },
                 cursor: .arrow, curveCursor: .openHand, traceCursor: .closedHand
             )
         }
         .overlay(alignment: .topTrailing) {
-            button("Hide \(name)", systemImage: "xmark", help: "Hide the small picture") {
+            GlassButton(title: "Hide \(name)", systemImage: "xmark", help: "Hide the small picture") {
                 setHidden(true)
             }
             .padding(6)
@@ -153,26 +156,15 @@ struct FractalThumbnail: View {
         }
     }
 
-    private func button(
-        _ title: String, systemImage: String, help: String, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) { GlassButtonLabel(title: title, systemImage: systemImage) }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .help(help)
-    }
-
     // MARK: Moving and hiding
 
     private var animation: Animation? { reduceMotion ? nil : .snappy }
 
     /// Goes to the nearest corner from where it was dragged.
     private func drop(in container: CGSize) {
-        let center = Self.center(in: explorer.thumbnailCorner, of: container)
-        move(to: FractalCorner(
-            nearest: CGPoint(x: center.x + dragDistance.width, y: center.y + dragDistance.height),
-            in: container
-        ))
+        let dragged = Self.frame(in: explorer.thumbnailCorner, of: container)
+            .offsetBy(dx: dragDistance.width, dy: dragDistance.height)
+        move(to: FractalCorner(nearest: dragged.center, in: container))
     }
 
     private func move(to corner: FractalCorner) {

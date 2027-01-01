@@ -26,20 +26,36 @@ struct GraphRange: Equatable {
 
     /// The lines across the view where the range starts and ends.
     func edges(in viewport: GraphViewport, size: CGSize) -> [[CGPoint]] {
-        [start, end].compactMap { $0 }.map { value in
-            let position = position(of: value, in: viewport, size: size)
-            return switch axis {
-            case .horizontal: [CGPoint(x: position, y: 0), CGPoint(x: position, y: size.height)]
-            case .vertical: [CGPoint(x: 0, y: position), CGPoint(x: size.width, y: position)]
-            }
+        [start, end].compactMap(\.self).map {
+            axis.line(at: position(of: $0, in: viewport, size: size), across: size)
         }
     }
 
-    private func position(of value: Double, in viewport: GraphViewport, size: CGSize) -> CGFloat {
-        let point = viewport.screenPoint(x: value, y: value, in: size)
-        return switch axis {
-        case .horizontal: point.x.clamped(to: -10...size.width + 10)
-        case .vertical: point.y.clamped(to: -10...size.height + 10)
-        }
+    private func position(of value: Double, in viewport: GraphViewport, size: CGSize) -> Double {
+        viewport.screenPoint(x: value, y: value, in: size).position(along: axis)
+            .clamped(to: -10...size.length(along: axis) + 10)
+    }
+}
+
+extension MathExpression.Axis {
+    /// From one edge of a view to the other, through a position on this axis on screen.
+    func line(at position: Double, across size: CGSize) -> [CGPoint] {
+        [0, size.length(along: other)].map { CGPoint(input: position, value: $0, along: self) }
+    }
+}
+
+extension EquationSolver {
+    /// What solves the equation on screen: lines for single solutions, and areas for ranges of them.
+    func shapes(of equation: MathEquation) -> (lines: [[CGPoint]], areas: [CGRect]) {
+        let solutions = solutions(of: equation), axis = equation.variableAxis
+        return (
+            solutions.values.flatMap {
+                GraphRange(axis: axis, start: $0, end: nil).edges(in: viewport, size: size)
+            },
+            solutions.ranges.compactMap {
+                GraphRange(axis: axis, start: $0.lowerBound, end: $0.upperBound)
+                    .frame(in: viewport, size: size)
+            }
+        )
     }
 }

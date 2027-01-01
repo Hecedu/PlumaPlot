@@ -1,57 +1,40 @@
 import AppKit
-import SwiftUI
 import Testing
 @testable import PlumaPlot
 
 /// Clicks the math keyboard with mouse events, in the whole window.
-@MainActor @Suite(.serialized, .takesTurnsWithWindows) struct MathKeyboardTests {
+@MainActor @Suite(.serialized, .takesTurnsWithWindows) final class MathKeyboardTests {
     private static let size = NSSize(width: 1100, height: 700)
 
-    private let window = NSWindow(
-        contentRect: NSRect(origin: .zero, size: size),
-        styleMask: [.titled], backing: .buffered, defer: false
-    )
+    private let window = NSWindow(size: size)
 
     private var editor: NSTextView? { window.firstResponder as? NSTextView }
 
-    /// Opens the keyboard and puts the cursor in the first function.
-    private func open() async throws {
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: ContentView())
-        window.setContentSize(Self.size)
-        window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(for: .milliseconds(400))
+    /// With the keyboard open, and the cursor in the first function.
+    init() async throws {
+        window.show(ContentView())
+        try await updateWindows(for: .milliseconds(400))
         try await click(x: 262, y: 28)
-        let content = try #require(window.contentView)
-        let field = try #require(textFields(in: content).first)
-        window.makeFirstResponder(field)
-        try await Task.sleep(for: .milliseconds(100))
+        window.makeFirstResponder(try #require(window.textFields.first))
+        try await updateWindows(for: .milliseconds(100))
     }
 
-    private func textFields(in view: NSView) -> [NSTextField] {
-        view.subviews.flatMap { ($0 as? NSTextField).map { [$0] } ?? textFields(in: $0) }
-            .filter(\.isEditable)
-    }
+    isolated deinit { window.close() }
 
     /// Measured from the bottom left of the sidebar.
     private func click(x: Double, y: Double) async throws {
         let location = NSPoint(x: Self.size.width - 300 + x, y: y)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
-            window.sendEvent(try #require(NSEvent.mouseEvent(
-                with: type, location: location, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            )))
+            window.sendEvent(try .mouse(type, at: location, in: window))
             // Lets SwiftUI update in between, as it does during a real click.
-            try await Task.sleep(for: .milliseconds(30))
+            try await updateWindows(for: .milliseconds(30))
         }
-        try await Task.sleep(for: .milliseconds(200))
+        try await updateWindows(for: .milliseconds(200))
     }
 
     private func press(_ label: String) async throws {
-        let row = try #require(MathKey.rows.firstIndex { $0.contains { $0.label == label } })
-        let column = try #require(MathKey.rows[row].firstIndex { $0.label == label })
-        try await click(x: 38 + 56 * Double(column), y: 214 - 36 * Double(row))
+        let position = try MathKey.position(of: label)
+        try await click(x: position.x, y: position.y)
     }
 
     /// Chooses from the menu of the + button. The menu blocks the click until it closes.
@@ -79,46 +62,31 @@ import Testing
     }
 
     @Test(arguments: [("Table", "1\t2", 1, 0), ("Text", "1\t2", 0, 1), ("Equation", "x", 0, 0)])
-    func addedRowIsReadyToTypeIn(
-        title: String, text: String, tables: Int, notes: Int
-    ) async throws {
-        try await open()
-        defer { window.close() }
+    func addedRowIsReadyToTypeIn(title: String, text: String, tables: Int, notes: Int) async throws {
         let first = try #require(editor)
         first.insertText("sin(x)", replacementRange: first.selectedRange())
         try await add(title)
         let editor = try #require(editor)
         #expect(editor.string.isEmpty)
         editor.insertText(text, replacementRange: editor.selectedRange())
-        try await Task.sleep(for: .milliseconds(100))
-        let content = try #require(window.contentView)
+        try await updateWindows(for: .milliseconds(100))
         // The cells of two rows, or the field of an equation. Text isn't in a field.
-        #expect(textFields(in: content).count == 1 + (tables > 0 ? 4 : notes > 0 ? 0 : 1))
+        #expect(window.textFields.count == 1 + (tables > 0 ? 4 : notes > 0 ? 0 : 1))
     }
 
     /// The button moves to the graph along with the sidebar, or else it couldn't come back.
     @Test func sidebarClosesAndOpensAgain() async throws {
-        try await open()
-        defer { window.close() }
-        let content = try #require(window.contentView)
-        func isFieldInView() -> Bool {
-            textFields(in: content).contains {
-                !$0.isHiddenOrHasHiddenAncestor
-                    && content.bounds.intersects($0.convert($0.bounds, to: content))
-            }
-        }
+        func isFieldInView() -> Bool { window.textFields.contains(where: \.isInView) }
         #expect(isFieldInView())
         try await click(x: 68, y: 28)
-        try await Task.sleep(for: .milliseconds(500))
+        try await updateWindows(for: .milliseconds(500))
         #expect(!isFieldInView())
         try await click(x: 272, y: 28)
-        try await Task.sleep(for: .milliseconds(500))
+        try await updateWindows(for: .milliseconds(500))
         #expect(isFieldInView())
     }
 
     @Test func clickedKeysNest() async throws {
-        try await open()
-        defer { window.close() }
         try await press("√")
         #expect(editor?.string == "√()")
         #expect(editor?.selectedRange() == NSRange(location: 2, length: 0))
@@ -129,11 +97,9 @@ import Testing
     }
 
     @Test func clickedKeyTypesAtCursor() async throws {
-        try await open()
-        defer { window.close() }
         let editor = try #require(editor)
         editor.insertText("x+1", replacementRange: editor.selectedRange())
-        try await Task.sleep(for: .milliseconds(100))
+        try await updateWindows(for: .milliseconds(100))
         editor.setSelectedRange(NSRange(location: 1, length: 0))
         try await press("x²")
         #expect(editor.string == "x²+1")
@@ -141,10 +107,8 @@ import Testing
     }
 
     @Test func clickedKeyAddsToLastFunctionWhenNoneIsActive() async throws {
-        try await open()
-        defer { window.close() }
         editor?.insertText("x+1", replacementRange: NSRange(location: 0, length: 0))
-        try await Task.sleep(for: .milliseconds(100))
+        try await updateWindows(for: .milliseconds(100))
         window.makeFirstResponder(nil)
         #expect(editor == nil)
         try await press("π")
@@ -152,8 +116,6 @@ import Testing
     }
 
     @Test func addedFunctionTakesTheCursor() async throws {
-        try await open()
-        defer { window.close() }
         try await press("π")
         for _ in 0..<9 { try await add("Equation") }
         try await press("θ")

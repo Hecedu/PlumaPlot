@@ -10,10 +10,13 @@ struct FractalRendererTests {
     private func request(
         _ set: FractalSet, size: CGSize = CGSize(width: 80, height: 60), displayScale: Double = 1
     ) -> FractalRequest {
-        FractalRequest(
-            set: set, viewport: set.home(in: size), size: size,
-            displayScale: displayScale, steps: 300, palette: FractalPalette.all[0]
-        )
+        FractalRequest(set, size: size, displayScale: displayScale, steps: 300)
+    }
+
+    /// The sum of the three colors.
+    private func brightness(of picture: NSBitmapImageRep, x: Int, y: Int) throws -> Double {
+        let color = try #require(picture.colorAt(x: x, y: y))
+        return color.redComponent + color.greenComponent + color.blueComponent
     }
 
     @Test(arguments: [(0.0, 0.0), (-1, 0), (-2, 0), (0, 1), (0.25, 0), (-1.7549, 0), (-0.12, 0.74)])
@@ -27,7 +30,7 @@ struct FractalRendererTests {
     }
 
     @Test func juliaOfZeroIsTheUnitDisk() {
-        let set = FractalSet.julia(c: Complex(re: 0, im: 0))
+        let set = FractalSet.julia(c: .zero)
         for angle in stride(from: 0.0, to: 6.2, by: 0.3) {
             #expect(isInside(set, 0.99 * cos(angle), 0.99 * sin(angle)))
             #expect(!isInside(set, 1.01 * cos(angle), 1.01 * sin(angle)))
@@ -104,10 +107,9 @@ struct FractalRendererTests {
 
         func brightness(x: Double, y: Double) throws -> Double {
             let point = request.viewport.screenPoint(x: x, y: y, in: request.size)
-            let color = try #require(picture.colorAt(
-                x: Int(point.x * 2) / blockSize, y: Int(point.y * 2) / blockSize
-            ))
-            return color.redComponent + color.greenComponent + color.blueComponent
+            return try self.brightness(
+                of: picture, x: Int(point.x * 2) / blockSize, y: Int(point.y * 2) / blockSize
+            )
         }
         #expect(try brightness(x: 0, y: 0) == 0)
         #expect(try brightness(x: -1, y: 0) == 0)
@@ -116,16 +118,44 @@ struct FractalRendererTests {
 
     /// The imaginary axis points up.
     @Test func pictureIsUpright() async throws {
-        let request = request(.julia(c: Complex(re: 0, im: 0)), size: CGSize(width: 60, height: 60))
+        let request = request(.julia(c: .zero), size: CGSize(width: 60, height: 60))
         var moved = request
         moved.viewport.center(on: CGPoint(x: 0, y: 1))
         let picture = NSBitmapImageRep(
             cgImage: try #require(await FractalRenderer.image(for: moved, blockSize: 1))
         )
-        let top = try #require(picture.colorAt(x: 30, y: 5))
-        let bottom = try #require(picture.colorAt(x: 30, y: 45))
-        #expect(top.redComponent + top.greenComponent + top.blueComponent > 0)
-        #expect(bottom.redComponent + bottom.greenComponent + bottom.blueComponent == 0)
+        #expect(try brightness(of: picture, x: 30, y: 5) > 0)
+        #expect(try brightness(of: picture, x: 30, y: 45) == 0)
+    }
+
+    /// A quarter turn has the same points, in other places. The real axis points up.
+    @Test func turnedPictureHasTheSamePixels() async throws {
+        func pixels(_ request: FractalRequest) async throws -> [UInt32] {
+            try #require(await FractalRenderer.processorImage(for: request, blockSize: 1)).pixels()
+        }
+        let side = 60
+        let request = request(.mandelbrot, size: CGSize(width: side, height: side))
+        var turned = request
+        turned.viewport.turn(to: .pi / 2)
+        let before = try await pixels(request), after = try await pixels(turned)
+        var differences = 0
+        for row in 0..<side {
+            for column in 0..<side where after[(side - 1 - column) * side + row] != before[row * side + column] {
+                differences += 1
+            }
+        }
+        // Rounding may decide about a few at the edge.
+        #expect(differences < 20 && after != before)
+    }
+
+    @Test func turnedPixelsAreDistinctAtTheZoomLimit() throws {
+        var request = request(.mandelbrot)
+        request.viewport.center(on: CGPoint(x: -1.7, y: 0.9))
+        request.viewport.zoom(by: 1e30)
+        request.viewport.turn(to: .pi / 4)
+        let grid = try #require(FractalGrid(request, blockSize: 1))
+        let points = (0..<20).map { grid.point(column: $0, row: 0) }
+        #expect(Set(points.map(\.x)).count == 20 && Set(points.map(\.y)).count == 20)
     }
 
     @Test func cancelledPictureIsDropped() async {
@@ -137,7 +167,7 @@ struct FractalRendererTests {
 
     @Test func colorsRepeatWithoutASeam() {
         func color(_ palette: FractalPalette, at time: Double) -> UInt32 {
-            palette.colors[FractalPalette.index(at: time)]
+            palette.colors[FractalPalette.index(at: FractalEscape(time: time))]
         }
         for palette in FractalPalette.all {
             for index in 0..<4000 {

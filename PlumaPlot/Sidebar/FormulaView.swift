@@ -7,27 +7,35 @@ import SwiftUI
 
 /// A typeset function or equation. Shrinks a little to fit, then scrolls sideways.
 struct FormulaView: View {
-    let statement: MathStatement
+    /// The formula in a font size.
+    private let makeBox: (CGFloat) -> MathBox
     /// What was typed, shown as a tooltip if the formula doesn't fit.
-    var text: String?
+    private let text: String?
     @ScaledMetric(relativeTo: .title3) private var fontSize = 18.0
 
-    private static let smallestScale = 0.8
+    init(statement: MathStatement, text: String? = nil) {
+        makeBox = { MathTypesetter.box(for: statement, fontSize: $0) }
+        self.text = text
+    }
+
+    init(syntax: MathSyntax, text: String? = nil) {
+        makeBox = { MathTypesetter.box(for: syntax, fontSize: $0) }
+        self.text = text
+    }
+
+    static let smallestScale: CGFloat = 0.8
 
     var body: some View {
-        let box = MathTypesetter.box(for: statement, fontSize: fontSize)
+        let box = makeBox(fontSize)
+        let smallest = FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale)
         ViewThatFits(in: .horizontal) {
             FormulaShape(box: box, fontSize: fontSize)
             FormulaShape(box: box, fontSize: fontSize, scale: 0.9)
-            FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale)
-            ScrollView(.horizontal) {
-                FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale)
-            }
-            .scrollIndicators(.never)
-            .help(text ?? "")
-            .alignmentGuide(.firstTextBaseline) { _ in
-                FormulaShape(box: box, fontSize: fontSize, scale: Self.smallestScale).baseline
-            }
+            smallest
+            ScrollView(.horizontal) { smallest }
+                .scrollIndicators(.never)
+                .help(text ?? "")
+                .alignmentGuide(.firstTextBaseline) { _ in smallest.baseline }
         }
     }
 }
@@ -37,26 +45,23 @@ private struct FormulaShape: View {
     let fontSize: CGFloat
     var scale: CGFloat = 1
 
-    /// Room for italics that lean out of their box.
-    private static let margin: CGFloat = 2
-
     /// At least a line of text tall, so the row doesn't jump as letters come and go.
     private var ascent: CGFloat { max(box.ascent, 0.75 * fontSize) * scale }
     private var descent: CGFloat { max(box.descent, 0.25 * fontSize) * scale }
 
     /// Distance from the top of the view.
-    var baseline: CGFloat { ascent + Self.margin }
+    var baseline: CGFloat { ascent + MathField.margin }
 
     var body: some View {
         Path(box.path)
             .applying(CGAffineTransform(
-                a: scale, b: 0, c: 0, d: -scale, tx: Self.margin, ty: baseline
+                a: scale, b: 0, c: 0, d: -scale, tx: MathField.margin, ty: baseline
             ))
             // The text field's color. The primary color fades in a sidebar of an inactive window.
             .fill(Color(nsColor: .textColor))
             .frame(
-                width: box.width * scale + 2 * Self.margin,
-                height: ascent + descent + 2 * Self.margin,
+                width: box.width * scale + 2 * MathField.margin,
+                height: ascent + descent + 2 * MathField.margin,
                 alignment: .topLeading
             )
             .alignmentGuide(.firstTextBaseline) { _ in baseline }

@@ -47,18 +47,12 @@ final class UndoResponder: NSResponder, NSMenuItemValidation {
     @objc func redo(_ sender: Any?) { undoManager(that: \.canRedo)?.redo() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        switch item.action {
-        case #selector(undo):
-            let undoManager = undoManager(that: \.canUndo)
-            item.title = (undoManager ?? window?.undoManager)?.undoMenuItemTitle ?? item.title
-            return undoManager != nil
-        case #selector(redo):
-            let undoManager = undoManager(that: \.canRedo)
-            item.title = (undoManager ?? window?.undoManager)?.redoMenuItemTitle ?? item.title
-            return undoManager != nil
-        default:
-            return true
-        }
+        let isUndo = item.action == #selector(undo)
+        guard isUndo || item.action == #selector(redo) else { return true }
+        let undoManager = undoManager(that: isUndo ? \.canUndo : \.canRedo)
+        let title = isUndo ? \UndoManager.undoMenuItemTitle : \.redoMenuItemTitle
+        item.title = (undoManager ?? window?.undoManager)?[keyPath: title] ?? item.title
+        return undoManager != nil
     }
 }
 
@@ -66,7 +60,7 @@ final class UndoResponder: NSResponder, NSMenuItemValidation {
 /// use the one of the window, which forgets what was typed once the row is removed.
 private final class TypingDelegate: NSObject, NSTextViewDelegate {
     private static let key = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
-    private let typing = UndoManager()
+    private let typingUndoManager = UndoManager()
     /// Does everything else.
     private weak var original: NSTextViewDelegate?
 
@@ -80,7 +74,7 @@ private final class TypingDelegate: NSObject, NSTextViewDelegate {
         textView.delegate = delegate
     }
 
-    func undoManager(for view: NSTextView) -> UndoManager? { typing }
+    func undoManager(for view: NSTextView) -> UndoManager? { typingUndoManager }
 
     override func responds(to selector: Selector!) -> Bool {
         super.responds(to: selector) || original?.responds(to: selector) == true
@@ -90,17 +84,25 @@ private final class TypingDelegate: NSObject, NSTextViewDelegate {
 }
 
 extension UndoManager {
-    /// Makes one step of what is registered. Otherwise, all changes during one event are undone
-    /// together, such as typing in one row and then removing another.
-    func registerStep(named name: String, _ register: () -> Void) {
+    /// What is registered then counts as something to redo, or to undo again.
+    var isUndoingOrRedoing: Bool { isUndoing || isRedoing }
+
+    /// For later, when the view that knew it may be gone.
+    var weakReference: () -> UndoManager? { { [weak self] in self } }
+
+    /// Registers a step of its own. Otherwise, all changes during one event are undone together, such as
+    /// typing in one row and then removing another.
+    func registerStep<Target: AnyObject>(
+        named name: String, withTarget target: Target, handler: @escaping (Target) -> Void
+    ) {
         // While undoing, there is a group for the step already.
-        let isNew = !isUndoing && !isRedoing
+        let isNew = !isUndoingOrRedoing
         let groupedByEvent = groupsByEvent
         if isNew {
             groupsByEvent = false
             beginUndoGrouping()
         }
-        register()
+        registerUndo(withTarget: target, handler: handler)
         setActionName(name)
         if isNew {
             endUndoGrouping()

@@ -4,6 +4,7 @@
 //
 
 import CoreGraphics
+import Dispatch
 import Observation
 
 /// Keeps pictures up to date without blocking the interface. Slow ones appear roughly at first.
@@ -22,12 +23,15 @@ import Observation
     var isReadyToFade: Bool { old != nil && !layers.isEmpty }
 
     /// Whether the view gets moved, which takes more than what is visible.
-    @ObservationIgnored private let isExplorable: Bool
+    private let isExplorable: Bool
     /// Short enough to wait for the sharp picture without showing the rough one.
-    @ObservationIgnored private let quickDuration: Duration
+    private let quickDuration: Duration
     /// Short enough to finish a sharp picture that the view has moved away from. The rough one has
     /// enough around it until then.
-    @ObservationIgnored private let finishedDuration: Duration
+    private let worthFinishingDuration: Duration
+    /// How long to wait for a picture that is no longer wanted. Zoomed in far, even a rough one can take
+    /// many seconds, and the view would seem stuck.
+    private let patience: Duration
 
     @ObservationIgnored private var wanted: FractalRequest?
     @ObservationIgnored private(set) var isPainting = false
@@ -40,9 +44,13 @@ import Observation
         let request: FractalRequest
         let task: Task<CGImage?, Never>
         let worth: Worth
+        /// When it takes too long.
+        let deadline: ContinuousClock.Instant
 
         func isWorthFinishing(for wanted: FractalRequest) -> Bool {
-            switch worth {
+            // It may still be the first new picture in a while.
+            if ContinuousClock.now >= deadline, !request.isStillUseful(for: wanted) { return false }
+            return switch worth {
             case .always: true
             case .whileLookingAlike: request.looksLike(wanted)
             case .never: false
@@ -52,11 +60,12 @@ import Observation
 
     init(
         isExplorable: Bool = false, quickDuration: Duration = .milliseconds(40),
-        finishedDuration: Duration = .milliseconds(200)
+        worthFinishingDuration: Duration = .milliseconds(200), patience: Duration = .milliseconds(500)
     ) {
         self.isExplorable = isExplorable
         self.quickDuration = quickDuration
-        self.finishedDuration = finishedDuration
+        self.worthFinishingDuration = worthFinishingDuration
+        self.patience = patience
     }
 
     /// - Parameter viewport: What was visible until now, if this is a jump to somewhere else. The
@@ -93,13 +102,13 @@ import Observation
         calculation?.task.cancel()
     }
 
-    /// Always finishes the rough picture of a request, so there is something new to see even if
-    /// requests come in faster than that.
+    /// Finishes the rough picture of a request, so there is something new to see even if requests come
+    /// in faster than that. Not if it takes long and has become useless.
     private func paintWanted() async {
         defer { isPainting = false }
         while let request = wanted {
             // Otherwise it can wait until the view rests.
-            if isExplorable, !layers.isEmpty, layers.match(request),
+            if isExplorable, !layers.isEmpty, layers.matches(request),
                !layers.backdropHasRoom(for: request) {
                 guard await paintBackdrop(of: request) else { continue }
             }
@@ -107,7 +116,7 @@ import Observation
             let widening = isExplorable ? FractalLayers.roughWidening : 1
             let start = ContinuousClock.now
             let (rough, isStopped) = await calculate(
-                request.widened(by: widening), blockSize: FractalLayers.roughBlockSize, worth: .always
+                request.enlarged(by: widening), blockSize: FractalLayers.roughBlockSize, worth: .always
             )
             if isStopped { continue }
             // How many times the points the sharp one has.
@@ -117,13 +126,15 @@ import Observation
             let isQuick = sharpDuration < quickDuration
 
             // Only shown along with the sharp one if that is quick, unless it goes behind another.
-            let isRoughLater = isQuick && (layers.sharp == nil || !layers.match(request))
+            let isRoughLater = isQuick && (layers.sharp == nil || !layers.matches(request))
             if let rough, !isRoughLater { layers.add(rough) }
-            let isFinished = sharpDuration < finishedDuration && wanted.map(request.looksLike) == true
-            guard isQuick || isFinished || request == wanted else { continue }
+            let isWorthFinishing = sharpDuration < worthFinishingDuration
+                && wanted.map(request.looksLike) == true
+            guard isQuick || isWorthFinishing || request == wanted else { continue }
 
             let (sharp, isCancelled) = await calculate(
-                request, blockSize: 1, worth: isQuick ? .always : isFinished ? .whileLookingAlike : .never
+                request, blockSize: 1,
+                worth: isQuick ? .always : isWorthFinishing ? .whileLookingAlike : .never
             )
             if let sharp {
                 var layers = layers
@@ -143,7 +154,7 @@ import Observation
     /// Returns whether it was finished.
     private func paintBackdrop(of request: FractalRequest) async -> Bool {
         let (backdrop, isCancelled) = await calculate(
-            request.widened(by: FractalLayers.backdropWidening),
+            request.enlarged(by: FractalLayers.backdropWidening),
             blockSize: FractalLayers.backdropBlockSize, worth: .whileLookingAlike
         )
         if let backdrop { layers.add(backdrop) }
@@ -155,8 +166,22 @@ import Observation
         _ request: FractalRequest, blockSize: Int, worth: Calculation.Worth
     ) async -> (layer: FractalLayer?, isCancelled: Bool) {
         let task = Task { await FractalRenderer.image(for: request, blockSize: blockSize) }
-        calculation = Calculation(request: request, task: task, worth: worth)
+        calculation = Calculation(
+            request: request, task: task, worth: worth, deadline: .now + patience
+        )
+        let goal = wanted
+        // In case nothing else is wanted after the deadline. A sleeping task could only wake up once one
+        // of the threads that calculate pictures is free.
+        let reminder = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let wanted = self.wanted, wanted != goal,
+                      self.calculation?.isWorthFinishing(for: wanted) == false else { return }
+                task.cancel()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (patience / .seconds(1)), execute: reminder)
         let image = await task.value
+        reminder.cancel()
         calculation = nil
         guard !task.isCancelled else { return (nil, true) }
         return (

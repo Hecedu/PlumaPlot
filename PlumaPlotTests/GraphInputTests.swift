@@ -3,77 +3,82 @@ import Testing
 @testable import PlumaPlot
 
 struct GraphInputTests {
+    private func event(
+        _ type: NSEvent.EventType, x: Double, clicks: Int = 1, modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try .mouse(type, at: CGPoint(x: x, y: 30), clickCount: clicks, modifiers: modifiers)
+    }
+
     /// Sends one scroll event to the graph, returning the zoom factors and pans it caused.
     func scroll(_ amount: Int32, units: CGScrollEventUnit) throws -> (zooms: [Double], pans: [CGSize]) {
         let view = GraphInput.InputView()
         var zooms: [Double] = []
         var pans: [CGSize] = []
-        view.onZoom = { factor, _ in zooms.append(factor) }
-        view.onPan = { pans.append($0) }
-
-        let event = try #require(CGEvent(
-            scrollWheelEvent2Source: nil, units: units, wheelCount: 1,
-            wheel1: amount, wheel2: 0, wheel3: 0
-        ))
-        view.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        view.input.onZoom = { factor, _ in zooms.append(factor) }
+        view.input.onPan = { pans.append($0) }
+        try view.scroll(y: amount, units: units)
         return (zooms, pans)
     }
 
     /// Presses, drags and releases the mouse, returning what it caused.
-    func drag(startingOnCurve: Bool, distance: Double = 10) throws -> [String] {
+    func drag(startingOnCurve: Bool) throws -> [String] {
         let view = GraphInput.InputView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
         var calls: [String] = []
-        view.onPan = { _ in calls.append("pan") }
-        view.onTraceStart = { location in
+        view.input.onPan = { _ in calls.append("pan") }
+        view.input.onTraceStart = { location in
             calls.append("start \(Int(location.x))")
             return startingOnCurve
         }
-        view.onTrace = { calls.append("trace \(Int($0.x))") }
-        view.onTraceEnd = { calls.append("end") }
-        view.onPanEnd = { calls.append("pan end") }
-        view.onClick = { _ in calls.append("click") }
+        view.input.onTrace = { calls.append("trace \(Int($0.x))") }
+        view.input.onTraceEnd = { calls.append("end") }
+        view.input.onPanEnd = { calls.append("pan end") }
 
-        func event(_ type: NSEvent.EventType, x: Double) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(
-                with: type, location: CGPoint(x: x, y: 30), modifierFlags: [], timestamp: 0,
-                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            ))
-        }
         view.mouseDown(with: try event(.leftMouseDown, x: 10))
-        view.mouseDragged(with: try event(.leftMouseDragged, x: 10 + distance))
-        view.mouseUp(with: try event(.leftMouseUp, x: 10 + distance))
+        view.mouseDragged(with: try event(.leftMouseDragged, x: 20))
+        view.mouseUp(with: try event(.leftMouseUp, x: 20))
         return calls
     }
 
     @Test func draggingACurveTracesAndNeverPans() throws {
         #expect(try drag(startingOnCurve: true) == ["start 10", "trace 20", "end"])
         #expect(try drag(startingOnCurve: false) == ["start 10", "pan", "pan end"])
-        // Hardly moving it isn't a click next to it.
-        #expect(try drag(startingOnCurve: true, distance: 1) == ["start 10", "trace 11", "end"])
     }
 
-    /// A hand is never quite still while clicking.
-    @Test(arguments: [(0.0, true), (2, true), (15, false)])
-    func clickIsNotADrag(distance: Double, isClick: Bool) throws {
+    /// Presses, drags and releases the mouse twice in a row with Command, as quickly as a double-click.
+    @Test(arguments: [true, false]) func commandClickPlacesThePoint(hasPlace: Bool) throws {
         let view = GraphInput.InputView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
-        var clicks: [CGPoint] = []
-        view.onClick = { clicks.append($0) }
-        for (type, x) in [
-            (NSEvent.EventType.leftMouseDown, 10), (.leftMouseDragged, 10 + distance),
-            // Back at the start, which doesn't make it a click.
-            (.leftMouseDragged, 10), (.leftMouseUp, 10),
-        ] {
-            let event = try #require(NSEvent.mouseEvent(
-                with: type, location: CGPoint(x: x, y: 30), modifierFlags: [], timestamp: 0,
-                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            ))
-            switch type {
-            case .leftMouseDown: view.mouseDown(with: event)
-            case .leftMouseDragged: view.mouseDragged(with: event)
-            default: view.mouseUp(with: event)
-            }
+        view.input.zoomsWhileHolding = true
+        var calls: [String] = []
+        view.input.onPlace = { location in
+            calls.append("place \(Int(location.x))")
+            return hasPlace
         }
-        #expect(clicks.map(\.x) == (isClick ? [10] : []))
+        view.input.onPan = { _ in calls.append("pan") }
+        view.input.onZoom = { _, _ in calls.append("zoom") }
+        view.input.onTrace = { calls.append("trace \(Int($0.x))") }
+        view.input.onTraceEnd = { calls.append("end") }
+        for (flags, clicks) in [(NSEvent.ModifierFlags.command, 1), (.command, 2), ([], 1)] {
+            view.mouseDown(with: try event(.leftMouseDown, x: 10, clicks: clicks, modifiers: flags))
+            view.continueZooming(for: 0.1)
+            view.mouseDragged(with: try event(.leftMouseDragged, x: 20, clicks: clicks, modifiers: flags))
+            view.mouseUp(with: try event(.leftMouseUp, x: 20, clicks: clicks, modifiers: flags))
+        }
+        let placed = ["place 10", "trace 20", "end"]
+        #expect(calls == (hasPlace ? placed + placed + ["pan"] : ["place 10", "pan", "place 10", "zoom", "pan"]))
+    }
+
+    /// Only the 3D graph tells them apart.
+    @Test(arguments: [true, false]) func draggingWithShiftMoves(hasMove: Bool) throws {
+        let view = GraphInput.InputView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        var calls: [String] = []
+        view.input.onPan = { _ in calls.append("pan") }
+        if hasMove { view.input.onMove = { _ in calls.append("move") } }
+        for flags in [NSEvent.ModifierFlags.shift, []] {
+            view.mouseDown(with: try event(.leftMouseDown, x: 20, modifiers: flags))
+            view.mouseDragged(with: try event(.leftMouseDragged, x: 20, modifiers: flags))
+            view.mouseUp(with: try event(.leftMouseUp, x: 20, modifiers: flags))
+        }
+        #expect(calls == [hasMove ? "move" : "pan", "pan"])
     }
 
     /// Double-clicks and holds the mouse, moves it, and lets go, returning what it caused.
@@ -81,19 +86,14 @@ struct GraphInputTests {
         modifiers: NSEvent.ModifierFlags = [], isZooming: Bool = true
     ) throws -> (zooms: [(factor: Double, x: Double)], calls: [String]) {
         let view = GraphInput.InputView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
-        view.zoomsWhileHolding = isZooming
+        view.input.zoomsWhileHolding = isZooming
         var zooms: [(factor: Double, x: Double)] = []
         var calls: [String] = []
-        view.onZoom = { zooms.append(($0, $1.x)) }
-        view.onPan = { _ in calls.append("pan") }
-        view.onClick = { _ in calls.append("click") }
-        view.onHoldZoomStart = { calls.append("start") }
+        view.input.onZoom = { zooms.append(($0, $1.x)) }
+        view.input.onPan = { _ in calls.append("pan") }
 
         func event(_ type: NSEvent.EventType, x: Double, clicks: Int) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(
-                with: type, location: CGPoint(x: x, y: 30), modifierFlags: modifiers, timestamp: 0,
-                windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
-            ))
+            try self.event(type, x: x, clicks: clicks, modifiers: modifiers)
         }
         view.mouseDown(with: try event(.leftMouseDown, x: 10, clicks: 1))
         view.mouseUp(with: try event(.leftMouseUp, x: 10, clicks: 1))
@@ -114,8 +114,7 @@ struct GraphInputTests {
         #expect(zoomIn.zooms.allSatisfy { $0.factor > 1 })
         // As fast, however often the screen is drawn.
         #expect(abs(zoomIn.zooms[1].factor - pow(zoomIn.zooms[0].factor, 2)) < 1e-9)
-        // Only the first click counts as one.
-        #expect(zoomIn.calls == ["click", "start"])
+        #expect(zoomIn.calls.isEmpty)
 
         let zoomOut = try doubleClick(modifiers: .option)
         #expect(zoomOut.zooms.map(\.x) == [10, 10, 50])
@@ -129,19 +128,16 @@ struct GraphInputTests {
     func linesOfTheWheelAreSteps(unit: CGScrollEventUnit, steps: Int, zooms: Int) throws {
         let view = GraphInput.InputView()
         var counts = (steps: 0, zooms: 0)
-        view.onZoomStep = { factor, _ in counts.steps += factor > 1 ? 1 : 0 }
-        view.onZoom = { factor, _ in counts.zooms += factor > 1 ? 1 : 0 }
-        let event = try #require(CGEvent(
-            scrollWheelEvent2Source: nil, units: unit, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0
-        ))
-        view.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        view.input.onZoomStep = { factor, _ in counts.steps += factor > 1 ? 1 : 0 }
+        view.input.onZoom = { factor, _ in counts.zooms += factor > 1 ? 1 : 0 }
+        try view.scroll(y: 3, units: unit)
         #expect(counts == (steps, zooms))
     }
 
     @Test func graphPansAfterADoubleClick() throws {
         let result = try doubleClick(isZooming: false)
         #expect(result.zooms.isEmpty)
-        #expect(result.calls == ["click", "pan"])
+        #expect(result.calls == ["pan"])
     }
 
     /// Apps that smooth the wheel, such as Mos, send pixel events that look like a trackpad's.

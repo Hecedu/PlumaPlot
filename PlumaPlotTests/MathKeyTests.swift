@@ -15,7 +15,7 @@ struct MathKeyTests {
         editor.setSelectedRange(NSRange(
             location: parts[0].utf16.count, length: parts.count == 3 ? parts[1].utf16.count : 0
         ))
-        try key(label).type(into: editor)
+        editor.type(try key(label))
 
         let selection = editor.selectedRange()
         #expect(selection.length == 0)

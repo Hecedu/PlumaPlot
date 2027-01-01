@@ -14,33 +14,29 @@ struct EquationSearch {
     /// Not every intersection can be read off the solutions, and searching takes time.
     private static let maximumLineCount = 50
     private static let tooManyLines = "Some intersections may be missing. Try zooming in."
-    private static let wholeRange = "This equation is true for a whole range"
 
     private var solver: EquationSolver { EquationSolver(viewport: viewport, size: size) }
     private var analyzer: CurveAnalyzer { CurveAnalyzer(viewport: viewport, size: size) }
 
     /// The point on each line at a place along it.
     func points(on equation: MathEquation, at place: Double) -> SearchOutcome {
-        guard place.isFinite else { return SearchOutcome(message: "Undefined here") }
+        guard place.isFinite else { return .undefined }
         let solutions = solver.solutions(of: equation)
-        let points = solutions.values.map { point(on: equation, solution: $0, place: place) }
-        guard points.isEmpty else { return SearchOutcome(points: points) }
-        return SearchOutcome(
-            message: solutions.isEmpty ? "No solution in view" : Self.wholeRange
-        )
+        let points = solutions.values.map {
+            SearchPoint(CGPoint(input: $0, value: place, along: equation.variableAxis))
+        }
+        return SearchOutcome(points, of: solutions, ifNone: "No solution in view")
     }
 
     /// All points with the same x.
     func points(on relation: MathRelation, atX x: Double) -> SearchOutcome {
-        guard x.isFinite else { return SearchOutcome(message: "Undefined here") }
+        guard x.isFinite else { return .undefined }
         let solutions = solver.solutions(
             of: relation, on: MathExpression(lineAt: x, on: .horizontal)
         )
-        let points = solutions.values.map { SearchPoint(x: x + 0, y: $0) }
-        guard points.isEmpty else { return SearchOutcome(points: points) }
         return SearchOutcome(
-            message: solutions.isEmpty
-                ? "No point in view at x = \(analyzer.formatted(x))" : Self.wholeRange
+            solutions.values.map { SearchPoint(CGPoint(x: x, y: $0)) }, of: solutions,
+            ifNone: "No point in view at x = \(analyzer.formatted(x))"
         )
     }
 
@@ -55,15 +51,12 @@ struct EquationSearch {
     /// The point at an angle, or at another input.
     func point(on curve: some ParametricCurve, at input: Double) -> SearchOutcome {
         let point = curve.point(at: input)
-        guard input.isFinite, point.x.isFinite, point.y.isFinite else {
-            return SearchOutcome(message: "Undefined here")
-        }
+        guard input.isFinite, point.isFinite else { return .undefined }
         // Zero for the cosine of pi/2, which is only almost zero.
-        let size = hypot(point.x, point.y)
-        func clean(_ value: Double) -> Double { abs(value) < 1e-12 * size ? 0 : value }
+        let precision = 1e-12 * hypot(point.x, point.y)
         let radius = (curve as? PolarFunction)?.radius(at: input)
         return SearchOutcome(points: [SearchPoint(
-            x: clean(point.x), y: clean(point.y),
+            x: point.x.zeroed(below: precision), y: point.y.zeroed(below: precision),
             note: radius.map { "r = \(analyzer.formatted($0))" }
         )])
     }
@@ -88,7 +81,7 @@ struct EquationSearch {
         case (.polar, _), (_, .polar), (.parametric, _), (_, .parametric):
             .onlyValue
         case (.points, _), (_, .points), (.slider, _), (_, .slider),
-             (.inequality, _), (_, .inequality):
+             (.inequality, _), (_, .inequality), (.space, _), (_, .space):
             SearchOutcome(message: CurveAnalyzer.noIntersection)
         }
     }
@@ -121,18 +114,18 @@ struct EquationSearch {
             return SearchOutcome(message: CurveAnalyzer.sameCurves)
         }
         let contour = ContourCache.shared.contour(of: first, viewport: viewport, size: size)
-        let ends = contour.segments.map { segment in
+        let pieces = contour.segments.map { segment in
             [segment.start, segment.end].map { viewport.mathPoint(at: $0, in: size) }
         } + contour.dots.map { [viewport.mathPoint(at: $0, in: size)] }
         let unit = 1 / viewport.scale
         /// The distance to the second one's curves, roughly.
         func distance(_ point: CGPoint) -> Double {
-            let slope = second.slope(at: point, step: 1e-3 * unit)
+            let slope = slope(of: second.difference, at: point, step: 1e-3 * unit)
             return abs(second.difference(at: point)) / max(hypot(slope.dx, slope.dy), .leastNormalMagnitude)
         }
         var points: [SearchPoint] = []
         var overlapCount = 0
-        for piece in ends {
+        for piece in pieces {
             let distances = piece.map(distance)
             // Pieces are up to six points long, so nothing further away can meet them.
             guard distances.contains(where: { $0 < 8 * unit }) else { continue }
@@ -146,7 +139,7 @@ struct EquationSearch {
             )
             guard let point = meetingPoint(of: first, and: second, near: middle),
                   analyzer.isInView(point),
-                  !points.contains(where: { hypot($0.x - point.x, $0.y - point.y) < 0.05 * unit })
+                  !points.contains(where: { $0.distance(to: point) < 0.05 * unit })
             else { continue }
             points.append(point)
             // Curves that run together would meet everywhere.
@@ -156,9 +149,7 @@ struct EquationSearch {
             return SearchOutcome(message: CurveAnalyzer.partialOverlap)
         }
         points.sort { ($0.x, $0.y) < ($1.x, $1.y) }
-        return SearchOutcome(
-            points: points, message: points.isEmpty ? CurveAnalyzer.noIntersection : nil
-        )
+        return .intersections(at: points)
     }
 
     /// Newton's method in two dimensions. Also finds where curves only touch, if less quickly.
@@ -170,7 +161,8 @@ struct EquationSearch {
         for _ in 0..<60 {
             let (f, g) = (first.difference(at: point), second.difference(at: point))
             let step = 1e-4 * unit
-            let (a, b) = (first.slope(at: point, step: step), second.slope(at: point, step: step))
+            let a = slope(of: first.difference, at: point, step: step)
+            let b = slope(of: second.difference, at: point, step: step)
             let determinant = a.dx * b.dy - a.dy * b.dx
             guard f.isFinite, g.isFinite, determinant.isFinite, determinant != 0 else { break }
             let dx = (f * b.dy - g * a.dy) / determinant
@@ -181,15 +173,13 @@ struct EquationSearch {
             point = CGPoint(x: point.x - part * dx, y: point.y - part * dy)
             if length < 1e-13 * max(unit, abs(point.x), abs(point.y)) { break }
         }
-        guard hypot(point.x - start.x, point.y - start.y) < 12 * unit else { return nil }
+        guard point.distance(to: start) < 12 * unit else { return nil }
         for relation in [first, second] {
-            let slope = relation.slope(at: point, step: 1e-3 * unit)
+            let slope = slope(of: relation.difference, at: point, step: 1e-3 * unit)
             let error = abs(relation.difference(at: point))
             guard error <= 1e-6 * unit * hypot(slope.dx, slope.dy) else { return nil }
         }
-        // Rounding errors around zero would show up as odd, tiny numbers.
-        func clean(_ value: Double) -> Double { abs(value) < 1e-9 * unit ? 0 : value }
-        return SearchPoint(x: clean(point.x), y: clean(point.y))
+        return SearchPoint(x: point.x.zeroed(below: 1e-9 * unit), y: point.y.zeroed(below: 1e-9 * unit))
     }
 
     private func intersections(
@@ -214,7 +204,7 @@ struct EquationSearch {
             }
         }
         if points.isEmpty, message == nil {
-            message = solutions.ranges.isEmpty ? CurveAnalyzer.noIntersection : Self.wholeRange
+            message = solutions.ranges.isEmpty ? CurveAnalyzer.noIntersection : CurveAnalyzer.wholeRange
         }
         return SearchOutcome(points: points, message: message)
     }
@@ -231,29 +221,9 @@ struct EquationSearch {
             )
         }
         let points = values.flatMap { value in
-            others.map { point(on: first, solution: value, place: $0) }
+            others.map { SearchPoint(CGPoint(input: value, value: $0, along: first.variableAxis)) }
         }
-        return SearchOutcome(
-            points: points, message: points.isEmpty ? CurveAnalyzer.noIntersection : nil
-        )
-    }
-
-    private func point(on equation: MathEquation, solution: Double, place: Double) -> SearchPoint {
-        // Adding zero turns -0 into 0.
-        equation.variableAxis == .horizontal
-            ? SearchPoint(x: solution + 0, y: place + 0)
-            : SearchPoint(x: place + 0, y: solution + 0)
-    }
-}
-
-private extension MathRelation {
-    /// How fast the difference changes along both axes.
-    func slope(at point: CGPoint, step: Double) -> CGVector {
-        func change(_ dx: Double, _ dy: Double) -> Double {
-            (difference(at: CGPoint(x: point.x + dx, y: point.y + dy))
-                - difference(at: CGPoint(x: point.x - dx, y: point.y - dy))) / (2 * step)
-        }
-        return CGVector(dx: change(step, 0), dy: change(0, step))
+        return .intersections(at: points)
     }
 }
 

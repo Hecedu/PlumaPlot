@@ -4,22 +4,13 @@ import Testing
 
 /// The view shows x from -6.67 to 6.67 and y from -5 to 5, unless zoomed.
 struct EquationTests {
-    let size = CGSize(width: 800, height: 600)
-
-    func equation(_ text: String) throws -> MathEquation {
-        guard case .equation(let equation) = try MathStatement(parsing: text) else {
-            throw MathExpression.ParseError(message: "Not an equation")
-        }
-        return equation
-    }
+    func equation(_ text: String) throws -> MathEquation { try content(of: MathStatement(parsing: text)) }
 
     func solutions(
         _ text: String, zoom: Double = 1, center: CGPoint = .zero
     ) throws -> EquationSolver.Solutions {
-        var viewport = GraphViewport()
-        viewport.zoom(by: zoom)
-        viewport.center(on: center)
-        return EquationSolver(viewport: viewport, size: size).solutions(of: try equation(text))
+        let viewport = GraphViewport(center: center, scale: 60 * zoom)
+        return EquationSolver(viewport: viewport, size: viewSize).solutions(of: try equation(text))
     }
 
     // MARK: Parsing
@@ -32,35 +23,6 @@ struct EquationTests {
     ])
     func equationsAreRecognized(text: String) {
         #expect(throws: Never.self) { try equation(text) }
-    }
-
-    @Test(arguments: [
-        "x = 3", "y = 3", "y = x^2", "x = y^2", "f(t) = t^2", "z = t", "speed = 3t", "cost = 5t",
-        "cost(t) = 5t", "basin(t) = 3", "v1 = 2t", "x2 = 9", "y(x) = x^2", "x^2", "area = 5",
-    ])
-    func definitionsStayFunctions(text: String) throws {
-        guard case .function = try MathStatement(parsing: text) else {
-            Issue.record("Became an equation")
-            return
-        }
-    }
-
-    @Test(arguments: [
-        ("2z = t", "Use only x and y, not z and t"),
-        ("x^2 + t^2 = 9", "Use only x and y, not x and t"),
-        ("x + y + z = 1", "Use only x and y, not x, y, and z"),
-        ("3 = 5", "An equation needs a variable, like x"),
-        ("x^2 =", "This function is incomplete"),
-        ("= t", "This function is incomplete"),
-        ("x^2 = 9 = 9", "Unexpected “=”"),
-        ("z = x + y", "Use one variable, not x and y"),
-        ("x^2 + y^2", "Use one variable, not x and y"),
-        ("e = t", "“e” already has a meaning"),
-    ])
-    func mistakesAreExplained(text: String, message: String) {
-        #expect(throws: MathExpression.ParseError(message: message)) {
-            try MathStatement(parsing: text)
-        }
     }
 
     // MARK: Solving
@@ -142,39 +104,17 @@ struct EquationTests {
 
     // MARK: On the graph
 
-    func functions(_ texts: String...) -> [PlottedFunction] {
-        texts.map { text in
-            var function = PlottedFunction(colorIndex: 0)
-            function.text = text
-            return function
-        }
-    }
-
-    @Test func eachLineCanBeTraced() throws {
-        let tracer = CurveTracer(viewport: GraphViewport(), size: size)
-        let functions = functions("x^2 = 9")
+    @Test func eachLineCanBeTraced() {
+        let tracer = CurveTracer(viewport: GraphViewport(), size: viewSize)
         // The lines are at 220 and 580.
         for (position, x) in [(220.0, -3.0), (580, 3)] {
-            var trace = try #require(
-                tracer.grab(at: CGPoint(x: position + 6, y: 300), in: functions)
-            )
-            trace.pointer = CGPoint(x: 400, y: 180)
-            #expect(tracer.point(for: trace, in: functions)?.point == SearchPoint(x: x, y: 2))
+            let start = CGPoint(x: position + 6, y: 300), end = CGPoint(x: 400, y: 180)
+            #expect(trace("x^2 = 9", from: start, to: end)?.point == SearchPoint(x: x, y: 2))
         }
-        #expect(tracer.grab(at: CGPoint(x: 400, y: 300), in: functions) == nil)
+        #expect(tracer.grab(at: CGPoint(x: 400, y: 300), in: functions("x^2 = 9")) == nil)
 
-        let level = self.functions("y^2 = 4")
-        var trace = try #require(tracer.grab(at: CGPoint(x: 400, y: 180), in: level))
-        trace.pointer = CGPoint(x: 460, y: 500)
-        #expect(tracer.point(for: trace, in: level)?.point == SearchPoint(x: 1, y: 2))
-    }
-
-    func outcome(
-        _ kind: GraphSearch.Kind, _ functions: [PlottedFunction], input: String = ""
-    ) -> SearchOutcome {
-        var search = GraphSearch(kind: kind)
-        search.inputText = input
-        return search.outcome(in: functions, viewport: GraphViewport(), size: size)
+        let level = trace("y^2 = 4", from: CGPoint(x: 400, y: 180), to: CGPoint(x: 460, y: 500))
+        #expect(level?.point == SearchPoint(x: 1, y: 2))
     }
 
     @Test func linesCanBeSearched() {

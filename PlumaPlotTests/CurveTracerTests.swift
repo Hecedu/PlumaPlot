@@ -4,24 +4,7 @@ import Testing
 
 /// At 60 points per unit, with (0, 0) at (400, 300).
 struct CurveTracerTests {
-    let tracer = CurveTracer(viewport: GraphViewport(), size: CGSize(width: 800, height: 600))
-
-    func functions(_ texts: String...) -> [PlottedFunction] {
-        texts.enumerated().map { index, text in
-            var function = PlottedFunction(colorIndex: index)
-            function.text = text
-            return function
-        }
-    }
-
-    func trace(
-        _ text: String, from start: CGPoint, to end: CGPoint
-    ) throws -> CurveTracer.TracedPoint {
-        let functions = functions(text)
-        var trace = try #require(tracer.grab(at: start, in: functions))
-        trace.pointer = end
-        return try #require(tracer.point(for: trace, in: functions))
-    }
+    let tracer = CurveTracer(viewport: GraphViewport(), size: viewSize)
 
     // MARK: Grabbing
 
@@ -56,7 +39,7 @@ struct CurveTracerTests {
         #expect(tracer.grab(at: CGPoint(x: 500, y: 239.5), in: close)?.functionID == close[0].id)
         #expect(tracer.grab(at: CGPoint(x: 500, y: 230), in: close)?.functionID == close[1].id)
         let same = functions("x", "x")
-        #expect(tracer.grab(at: CGPoint(x: 400, y: 300), in: same)?.functionID == same[1].id)
+        #expect(tracer.grab(at: CGPoint(x: 400, y: 300), in: same)?.functionID == same[0].id)
     }
 
     // MARK: Following
@@ -65,34 +48,33 @@ struct CurveTracerTests {
         let start = CGPoint(x: 400, y: 300)
         // The height of the pointer doesn't matter.
         for y in [-50.0, 60, 590] {
-            let traced = try trace("x^2", from: start, to: CGPoint(x: 520, y: y))
+            let traced = try #require(trace("x^2", from: start, to: CGPoint(x: 520, y: y)))
             #expect(traced.point == SearchPoint(x: 2, y: 4))
         }
-        let sideways = try trace("x = y^2", from: start, to: CGPoint(x: 10, y: 180))
+        let sideways = try #require(trace("x = y^2", from: start, to: CGPoint(x: 10, y: 180)))
         #expect(sideways.axis == .vertical)
         #expect(sideways.point == SearchPoint(x: 4, y: 2))
     }
 
-    @Test func thePointStopsAtTheEdgeOfTheView() throws {
-        let traced = try trace("0", from: CGPoint(x: 400, y: 300), to: CGPoint(x: 5000, y: 300))
-        #expect(traced.input == 6.67)
+    @Test func thePointStopsAtTheEdgeOfTheView() {
+        let traced = trace("0", from: CGPoint(x: 400, y: 300), to: CGPoint(x: 5000, y: 300))
+        #expect(traced?.input == 6.67)
     }
 
     @Test func inputsAreRoundedToWhatShowsOnScreen() throws {
-        #expect(try trace(
-            "x", from: CGPoint(x: 400, y: 300), to: CGPoint(x: 407, y: 300)
-        ).point == SearchPoint(x: 0.12, y: 0.12))
+        let traced = trace("x", from: CGPoint(x: 400, y: 300), to: CGPoint(x: 407, y: 300))
+        #expect(traced?.point == SearchPoint(x: 0.12, y: 0.12))
 
         let functions = functions("x")
-        var viewport = GraphViewport()
-        viewport.zoom(by: 1.0 / 6000)
+        let viewport = GraphViewport(center: .zero, scale: 0.01)
         let tracer = CurveTracer(viewport: viewport, size: tracer.size)
         let trace = try #require(tracer.grab(at: CGPoint(x: 450, y: 250), in: functions))
         #expect(tracer.point(for: trace, in: functions)?.input == 5000)
     }
 
     @Test func undefinedPlacesHaveNoPoint() throws {
-        let traced = try trace("sqrt(x)", from: CGPoint(x: 460, y: 240), to: CGPoint(x: 340, y: 240))
+        let start = CGPoint(x: 460, y: 240), end = CGPoint(x: 340, y: 240)
+        let traced = try #require(trace("sqrt(x)", from: start, to: end))
         #expect(traced.input == -1)
         #expect(traced.point == nil)
     }

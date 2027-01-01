@@ -31,11 +31,23 @@ Contrast was measured in dark mode, in an inactive window.
 - **Remove** takes clicks on 28×28 points and shows a circle under the pointer. It looks the same
   otherwise. A scroll bar that shows only while scrolling has room beside it, as it goes over the rows.
 - **Context menu** on every row: Hide or Show on Graph, Color and Line…, Move Up, Move Down, Remove.
-  What doesn't apply is left out. A right-click on the number still opens the color and line right away.
+  What doesn't apply is left out. A right-click on the square opens the color and line right away.
 - **Function menu** in the menu bar: the same for the row being edited, and to add an equation, a table
   or text. What doesn't apply is dimmed. The View menu shows and hides the math keyboard.
-- **Dragging** a row moves it, on macOS 27. The menus do on macOS 26, along with ⌃⌘↑ and ⌃⌘↓ (as in
-  Notes).
+- **Dragging** a row moves it, like a layer in an image editor (since 2026-12-30). Its square, a finished
+  equation and all empty parts of it can be grabbed. What can be edited keeps its own drags: text,
+  cells and sliders. There is no grip: the pointer is an open hand over the square, and its
+  tooltip says so. The row follows the pointer
+  and lets a little of the others through, a line shows where it goes, and nothing else moves before the drop. The list
+  scrolls when the pointer is at its edge. Letting go next to its own place changes nothing.
+- **The square** at the start of a row has the color of the curve and is as high as the row. A quick click
+  hides the function, which leaves an outline. Holding it for 0.3 seconds picks the row up instead, and moving
+  does right away. A right-click opens color and line. Sliders and text have a gray one, only for dragging.
+- The system's `reorderable()` came before that. It is only on macOS 27, and a drag could only start at the
+  thin empty edges of a row, not at its number.
+- The menus move a row as well, along with ⌃⌘↑ and ⌃⌘↓ (as in Notes), and so do actions for VoiceOver.
+- **Text** has a letter in a frame as its icon, as for text boxes in other apps. Lines of text would look like a
+  grip, and a note like a file.
 - **Hints**: an empty row says “Enter an equation”. Without rows, the sidebar says how to add one.
 - The row being edited has a light background.
 - Small text has a contrast of at least 4.5 to 1.

@@ -22,11 +22,11 @@ nonisolated struct FractalRequest: Equatable {
 nonisolated struct FractalGrid {
     let columns: Int
     let rows: Int
-    /// The corner of the picture.
-    let left: Double
-    let top: Double
-    /// From one point to the next.
-    let distance: Double
+    /// The top left of the picture, in the plane.
+    let corner: CGPoint
+    /// From one point to the next in a row and in a column.
+    let across: CGVector
+    let down: CGVector
 
     /// `nil` if there is nothing to draw on.
     init?(_ request: FractalRequest, blockSize: Int) {
@@ -35,21 +35,16 @@ nonisolated struct FractalGrid {
         rows = Int((request.size.height / pointsPerBlock).rounded(.up))
         guard columns > 0, rows > 0 else { return nil }
         let viewport = request.viewport
-        left = viewport.center.x - request.size.width / 2 / viewport.scale
-        top = viewport.center.y + request.size.height / 2 / viewport.scale
-        distance = pointsPerBlock / viewport.scale
+        corner = viewport.mathPoint(at: .zero, in: request.size)
+        across = viewport.mathVector(CGVector(dx: pointsPerBlock, dy: 0))
+        down = viewport.mathVector(CGVector(dx: 0, dy: pointsPerBlock))
     }
 
-    /// Takes one 0xRRGGBB for each point, row by row.
-    func image(pixels: Data) -> CGImage? {
-        guard let provider = CGDataProvider(data: pixels as CFData),
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        return CGImage(
-            width: columns, height: rows, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: columns * 4, space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue
-                | CGBitmapInfo.byteOrder32Little.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+    func point(column: Int, row: Int) -> CGPoint {
+        let column = Double(column) + 0.5, row = Double(row) + 0.5
+        return CGPoint(
+            x: corner.x + (column * across.dx + row * down.dx),
+            y: corner.y + (column * across.dy + row * down.dy)
         )
     }
 }
@@ -75,15 +70,16 @@ nonisolated enum FractalRenderer {
         let columns = grid.columns, rows = grid.rows
 
         // Rows take turns, as those through the set take much longer than others.
-        let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount - 1)
+        let workerCount = backgroundWorkerCount
         let pixels = await withTaskGroup(of: (worker: Int, pixels: [UInt32])?.self) { group in
             for worker in 0..<workerCount {
                 group.addTask {
                     var pixels: [UInt32] = []
                     pixels.reserveCapacity((rows / workerCount + 1) * columns)
                     for row in stride(from: worker, to: rows, by: workerCount) {
-                        if Task.isCancelled { return nil }
                         append(row: row, of: grid, for: request, to: &pixels)
+                        // The row may be incomplete.
+                        if Task.isCancelled { return nil }
                     }
                     return (worker, pixels)
                 }
@@ -101,22 +97,24 @@ nonisolated enum FractalRenderer {
             return picture
         }
         guard !pixels.isEmpty, !Task.isCancelled else { return nil }
-        return grid.image(pixels: pixels.withUnsafeBytes { Data($0) })
+        return .opaque(width: columns, height: rows, pixels: pixels.withUnsafeBytes { Data($0) })
     }
 
+    /// Stops early if the task is cancelled.
     private static func append(
         row: Int, of grid: FractalGrid, for request: FractalRequest, to pixels: inout [UInt32]
     ) {
         let set = request.set, steps = request.steps
-        let y = grid.top - (Double(row) + 0.5) * grid.distance
         // Reading the array for each pixel would have all cores wait for each other in builds without
         // optimization.
         request.palette.colors.withUnsafeBufferPointer { colors in
             var column = 0
             while column < grid.columns {
-                let x = grid.left + (Double(column) + 0.5) * grid.distance
-                if let time = set.escapeTime(x: x, y: y, steps: steps) {
-                    pixels.append(colors[FractalPalette.index(at: time)])
+                // Zoomed in far, a whole row can take seconds.
+                if column % 16 == 0, Task.isCancelled { return }
+                let point = grid.point(column: column, row: row)
+                if let escape = set.escape(x: point.x, y: point.y, steps: steps) {
+                    pixels.append(colors[FractalPalette.index(at: escape)])
                 } else {
                     pixels.append(FractalPalette.inside)
                 }

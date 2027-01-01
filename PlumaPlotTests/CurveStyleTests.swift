@@ -7,32 +7,27 @@ import Testing
     private func function(
         _ text: String, thickness: Double = 2, lineStyle: LineStyle = .solid
     ) -> PlottedFunction {
-        var function = PlottedFunction(colorIndex: 0)
-        function.text = text
+        var function = PlottedFunction(text)
         function.thickness = thickness
         function.lineStyle = lineStyle
         return function
     }
 
-    /// How many pixels of the graph are in the function's color.
-    private func area(_ function: PlottedFunction, name: String) throws -> Int {
+    /// How many pixels of the graph are blue, like functions without a color of their own.
+    private func bluePixelCount(_ functions: PlottedFunction..., name: String) throws -> Int {
         let size = CGSize(width: 400, height: 300)
-        let view = GraphView(functions: [function], viewport: .constant(GraphViewport()))
+        let view = GraphView(functions: functions, viewport: .constant(GraphViewport()))
             .frame(width: size.width, height: size.height)
             .environment(\.colorScheme, .light)
         let host = NSHostingView(rootView: view)
         host.appearance = NSAppearance(named: .aqua)
         host.frame = CGRect(origin: .zero, size: size)
-        host.layoutSubtreeIfNeeded()
-        let picture = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: picture)
-        let png = try #require(picture.representation(using: .png, properties: [:]))
-        Attachment.record(png, named: "\(name).png")
+        let picture = try host.picture(named: name)
         var count = 0
         for x in 0..<picture.pixelsWide {
             for y in 0..<picture.pixelsHigh {
                 guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                // Blue, and not the light blue of an area.
+                // Not the light blue of an area.
                 if color.blueComponent - color.redComponent > 0.4 { count += 1 }
             }
         }
@@ -42,22 +37,35 @@ import Testing
     @Test(arguments: ["x^2/2", "x^2 + y^2 = 4", "r = 2", "(t, sin(t))", "x = 2", "y <= x"])
     func changesLine(text: String) throws {
         let name = text.replacing("/", with: "÷")
-        let areas = try [1, 2, 3.5, 10].map {
-            try area(function(text, thickness: $0), name: "\(name) \($0)")
+        let pixelCounts = try [1, 2, 3.5, 10].map {
+            try bluePixelCount(function(text, thickness: $0), name: "\(name) \($0)")
         }
-        #expect(areas[0] > 0 && zip(areas, areas.dropFirst()).allSatisfy { $0 < $1 })
+        #expect(pixelCounts[0] > 0 && zip(pixelCounts, pixelCounts.dropFirst()).allSatisfy { $0 < $1 })
 
         // 2 points wide: dashes of 6 + 2 on every 12 points, and dots 2 points wide on every 5.
-        let solid = Double(areas[1])
-        let dashed = try area(function(text, lineStyle: .dashed), name: "\(name) dashed")
-        let dotted = try area(function(text, lineStyle: .dotted), name: "\(name) dotted")
+        let solid = Double(pixelCounts[1])
+        let dashed = try bluePixelCount(function(text, lineStyle: .dashed), name: "\(name) dashed")
+        let dotted = try bluePixelCount(function(text, lineStyle: .dotted), name: "\(name) dotted")
         #expect((0.5...0.8).contains(Double(dashed) / solid), "\(Double(dashed) / solid)")
         #expect((0.15...0.45).contains(Double(dotted) / solid), "\(Double(dotted) / solid)")
     }
 
+    /// All kinds in the same place as the same in another color.
+    @Test(arguments: ["x", "y - x = 0", "(t, t)", "(1, 1), (2, 2)"])
+    func lowerNumbersAreOnTop(text: String) throws {
+        let blue = function(text, thickness: 6)
+        var other = blue
+        other.customColor = Color(.sRGB, red: 1, green: 0, blue: 0)
+        let alone = try bluePixelCount(blue, name: "\(text) alone")
+        let first = try bluePixelCount(blue, other, name: "\(text) first")
+        let second = try bluePixelCount(other, blue, name: "\(text) second")
+        #expect(alone > 0 && Double(first) > 0.9 * Double(alone), "\(first) of \(alone)")
+        #expect(second < first / 2, "\(second) of \(first)")
+    }
+
     @Test func pointsGrowWithThickness() throws {
-        let small = try area(function("(1, 1)", thickness: 1), name: "small point")
-        let large = try area(function("(1, 1)", thickness: 5), name: "large point")
+        let small = try bluePixelCount(function("(1, 1)", thickness: 1), name: "small point")
+        let large = try bluePixelCount(function("(1, 1)", thickness: 5), name: "large point")
         #expect(small > 0 && large > 2 * small)
     }
 
@@ -80,7 +88,7 @@ import Testing
         #expect(table.lineStyles.isEmpty)
         var data = DataTable()
         data.setText("1\t2\n2\t3", of: data.rows[0].x.id)
-        data.showsLine = true
+        data.showsBestFit = true
         table.table = data
         #expect(table.lineStyles == LineStyle.allCases)
     }
@@ -101,7 +109,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func dashesOnlyWhatIsInView() throws {
         let clock = ContinuousClock()
         let duration = try clock.measure {
-            _ = try area(function("10^9 sin(100x)", lineStyle: .dotted), name: "steep")
+            _ = try bluePixelCount(function("10^9 sin(100x)", lineStyle: .dotted), name: "steep")
         }
         #expect(duration < .seconds(3), "\(duration)")
     }
@@ -119,19 +127,15 @@ import Testing
         var changes: [String] = []
         let panel = NSColorPanel.shared
         defer { panel.close() }
-        func choose(_ color: NSColor) {
-            panel.color = color
-            NSApp.sendAction(#selector(ColorPanel.change), to: ColorPanel.shared, from: panel)
-        }
         ColorPanel.shared.open(with: .red) { _ in changes.append("first") }
         #expect(panel.isVisible)
         changes = []
-        choose(.green)
+        panel.choose(.green)
         #expect(!changes.isEmpty && changes.allSatisfy { $0 == "first" })
         changes = []
         ColorPanel.shared.open(with: .blue) { _ in changes.append("second") }
         #expect(!changes.contains("first"))
-        choose(.brown)
+        panel.choose(.brown)
         #expect(changes.contains("second") && !changes.contains("first"))
     }
 
@@ -148,6 +152,8 @@ import Testing
         #expect((window.childWindows?.isEmpty == false) == isOpen)
         // A normal click hides the curve instead.
         #expect(try (curve(in: window).area > 0) == isOpen)
+        // It leaves the cursor in the text.
+        #expect(isOpen || window.firstResponder is NSTextView)
     }
 
     @Test func settingsChangeTheCurve() async throws {
@@ -157,65 +163,48 @@ import Testing
         let popover = try #require(window.childWindows?.first)
         let medium = try curve(in: window)
 
-        try await click(CGPoint(x: 736, y: 127), in: window, dragTo: CGPoint(x: 850, y: 127))
+        try await click(CGPoint(x: 734, y: 165), in: window, dragTo: CGPoint(x: 848, y: 165))
         let thick = try curve(in: window)
         #expect(thick.area > medium.area * 2, "\(medium) \(thick)")
         #expect(popover.isVisible)
 
-        try await click(CGPoint(x: 823, y: 161), in: window)
+        try await click(CGPoint(x: 821, y: 199), in: window)
         let dashed = try curve(in: window)
         #expect(dashed.area < thick.area * 0.9, "\(thick) \(dashed)")
 
-        try await click(CGPoint(x: 851, y: 73), in: window)
+        try await click(CGPoint(x: 849, y: 111), in: window)
         let green = try curve(in: window)
         #expect(abs(green.hue - 1.0 / 3) < 0.1, "\(green)")
 
         let panel = NSColorPanel.shared
         defer { panel.close() }
         #expect(!panel.isVisible)
-        try await click(CGPoint(x: 935, y: 73), in: window)
+        try await click(CGPoint(x: 933, y: 111), in: window)
         #expect(panel.isVisible)
-        if let view = popover.contentView?.superview ?? popover.contentView,
-           let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-            view.cacheDisplay(in: view.bounds, to: picture)
-            Attachment.record(
-                try #require(picture.representation(using: .png, properties: [:])),
-                named: "popover.png"
-            )
-        }
+        try (popover.contentView?.superview ?? popover.contentView)?.picture(named: "popover")
 
         // The panel keeps working once the settings are gone.
         try await click(CGPoint(x: 200, y: 600), in: window)
         #expect(window.childWindows?.isEmpty != false)
-        panel.color = .magenta
-        NSApp.sendAction(#selector(ColorPanel.change), to: ColorPanel.shared, from: panel)
-        try await Task.sleep(for: .milliseconds(300))
+        panel.choose(.magenta)
+        try await updateWindows(for: .milliseconds(300))
         let magenta = try curve(in: window)
         #expect(abs(magenta.hue - 5.0 / 6) < 0.05, "\(magenta)")
     }
 
-    /// The number of the first row, from the top left of the window.
-    private let badge = CGPoint(x: 823, y: 23)
+    /// The square of the first row, from the top left of the window.
+    private let badge = CGPoint(x: 821, y: 23)
 
     /// A window with a graph of y = x.
     private func openWindow() async throws -> NSWindow {
-        let size = NSSize(width: 1100, height: 700)
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.titled], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: ContentView())
-        window.setContentSize(size)
-        window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(for: .milliseconds(400))
+        let window = NSWindow(size: CGSize(width: 1100, height: 700))
+        window.show(ContentView())
+        try await updateWindows(for: .milliseconds(400))
         // Takes longer while other tests keep the processor busy.
-        for _ in 0..<50 where !(window.firstResponder is NSTextView) {
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        try await waitUntil { window.firstResponder is NSTextView }
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText("x", replacementRange: editor.selectedRange())
-        try await Task.sleep(for: .milliseconds(200))
+        try await updateWindows(for: .milliseconds(200))
         return window
     }
 
@@ -235,25 +224,19 @@ import Testing
         if let end { events.append((.leftMouseDragged, end)) }
         events.append((up, end ?? point))
         for (type, point) in events {
-            NSApp.postEvent(try #require(NSEvent.mouseEvent(
-                with: type, location: target.convertPoint(fromScreen: onScreen(point)),
-                modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: target.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
-                pressure: 1
-            )), atStart: false)
+            let location = target.convertPoint(fromScreen: onScreen(point))
+            NSApp.postEvent(try .mouse(type, at: location, in: target, modifiers: modifiers), atStart: false)
         }
-        try await Task.sleep(for: .milliseconds(600))
+        try await updateWindows(for: .milliseconds(600))
     }
 
     /// How many pixels of the graph have a color, and which one it is, from 0 to 1.
     private func curve(in window: NSWindow) throws -> (area: Double, hue: Double) {
-        let view = try #require(window.contentView)
-        let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: picture)
+        let picture = try #require(window.contentView).picture()
         var hues: [Double] = []
         // Leaves out the window's buttons, and the popover, which isn't in the picture anyway.
         for x in stride(from: picture.pixelsWide / 10, to: picture.pixelsWide / 2, by: 2) {
-            for y in stride(from: 0, to: picture.pixelsHigh, by: 2) {
+            for y in stride(from: 0, to: picture.pixelsHigh * 9 / 10, by: 2) {
                 guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                       color.saturationComponent > 0.4, color.brightnessComponent > 0.4
                 else { continue }

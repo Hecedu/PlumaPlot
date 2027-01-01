@@ -8,14 +8,18 @@ import SwiftUI
 /// The editable list of functions, with a row of buttons and the math keyboard below it.
 struct FunctionSidebar<Buttons: View>: View {
     @Binding var functions: [PlottedFunction]
+    /// Which graph they are for.
+    var dimensions = GraphDimensions.two
     /// A function to start editing, set from elsewhere.
     @Binding var editRequest: PlottedFunction.ID?
     /// Something to know about a function, shown below it.
     var note: (PlottedFunction) -> String? = { _ in nil }
     /// Moves the graph to the points of a table.
-    var onShowPoints: ([CGPoint]) -> Void = { _ in }
+    var onShowPoints: (PlottedFunction) -> Void = { _ in }
     /// Brings the sidebar into view, as something in it was undone or redone.
     var onReveal: () -> Void = {}
+    /// Something to do from the menu bar, which can come before the sidebar is there.
+    var commandRequest: Binding<SidebarCommand?> = .constant(nil)
     /// Go next to the button of the math keyboard.
     @ViewBuilder let buttons: Buttons
     /// The function being edited, or the cell of a table.
@@ -28,14 +32,22 @@ struct FunctionSidebar<Buttons: View>: View {
     /// The row being edited as it was before, as its text field forgets what to undo when it is left.
     @State private var unedited: (id: PlottedFunction.ID, typing: PlottedFunction.Typing)?
     @State private var isKeyboardPresented = false
+    /// Whether functions are typed the way they look, rather than as text.
+    @AppStorage(AppSettings.usesNaturalInput) private var usesNaturalInput
     /// Pressed, but not typed yet.
     @State private var pendingKeys: [MathKey] = []
     @State private var windowReference = WindowReference()
     @State private var scrollerStyle = NSScroller.preferredScrollerStyle
+    @State private var drag: RowDrag?
+    @State private var spans: [PlottedFunction.ID: RowDrag.Span] = [:]
+    @State private var scroll = RowScroll()
+    @State private var scrollPosition = ScrollPosition()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
+            TitleBarBorder()
             list
             Divider()
             VStack(spacing: 10) {
@@ -43,6 +55,7 @@ struct FunctionSidebar<Buttons: View>: View {
                 HStack {
                     buttons
                     Spacer()
+                    NaturalInputButton(subject: "functions")
                     keyboardButton
                 }
             }
@@ -53,32 +66,44 @@ struct FunctionSidebar<Buttons: View>: View {
         .onReceive(NotificationCenter.default.publisher(
             for: NSScroller.preferredScrollerStyleDidChangeNotification
         )) { _ in scrollerStyle = NSScroller.preferredScrollerStyle }
-        // There is no title bar to stay clear of, and the window's buttons are over the graph.
-        .ignoresSafeArea(edges: .top)
         .onChange(of: focusedID) {
             if let focusedID { lastEditedID = focusedID }
             registerTyping()
         }
-        .focusedSceneValue(\.sidebarCommands, isEnabled ? commands : nil)
+        .keepsFocusWithNaturalInput($focusedID, in: windowReference) { id in
+            functions.contains { $0.id == id && $0.table == nil && !$0.isNote }
+        }
+        .background {
+            // Without a value, the hidden sidebar of another mode could take the place of this one.
+            if isEnabled { Color.clear.focusedSceneValue(\.sidebarCommandTarget, commandTarget) }
+        }
         .onChange(of: editRequest, initial: true) {
             if let editRequest { startEditing(editRequest) }
             editRequest = nil
+        }
+        .onChange(of: commandRequest.wrappedValue, initial: true) { _, command in
+            guard let command else { return }
+            commandRequest.wrappedValue = nil
+            perform(command)
         }
     }
 
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 0) {
-                    if #available(macOS 27, *) {
-                        rows.reorderable()
-                    } else {
-                        rows
+                VStack(spacing: 0) { rows }
+                    .overlay(alignment: .top) {
+                        if let gap { RowInsertionLine().frame(height: 0).offset(y: gap.height) }
                     }
-                }
-                // Without rows, it would only be as wide as the button.
-                .frame(maxWidth: .infinity)
-                .modifier(ReorderContainer { perform(.move($0, before: $1), named: "Move Row") })
+                    .coordinateSpace(.named(Self.rowSpace))
+                    // Without rows, it would only be as wide as the button.
+                    .frame(maxWidth: .infinity)
+            }
+            .scrollPosition($scrollPosition)
+            .onScrollGeometryChange(for: RowScroll.self, of: RowScroll.init) { scroll = $1 }
+            .coordinateSpace(.named(FunctionRow.listSpace))
+            .background {
+                if let drag, drag.scrollSpeed(height: scroll.height) != 0 { FrameClock(onFrame: scrollWhileDragging) }
             }
             .overlay {
                 if functions.isEmpty {
@@ -95,10 +120,7 @@ struct FunctionSidebar<Buttons: View>: View {
             }
             .onChange(of: focusedID) {
                 // A new function may be added out of view.
-                guard let function = functions.first(where: { $0.hasField(focusedID) }) else {
-                    return
-                }
-                proxy.scrollTo(function.id)
+                if let editedFunction { proxy.scrollTo(editedFunction.id) }
             }
             .onChange(of: revealedID) {
                 guard let id = revealedID else { return }
@@ -116,50 +138,54 @@ struct FunctionSidebar<Buttons: View>: View {
             + SmallButtonStyle.overhang
     }
 
-    private var rows: some DynamicViewContent {
+    private var rows: some View {
         ForEach($functions) { $function in
+            let isDragged = drag?.id == function.id
             VStack(spacing: 0) {
                 FunctionRow(
                     number: functions.number(of: function.id),
                     function: $function,
-                    state: state(of: function.id),
+                    state: state(of: function),
                     note: note(function),
+                    usesNaturalInput: usesNaturalInput,
                     trailingMargin: trailingMargin,
+                    isDragged: isDragged,
                     focusedID: $focusedID,
-                    isStylePresented: Binding {
-                        styledID == function.id
-                    } set: { isPresented in
-                        if isPresented {
-                            styledID = function.id
-                        } else if styledID == function.id {
-                            styledID = nil
-                        }
+                    isStylePresented: Binding { styledID == function.id } set: { isPresented in
+                        // Another one may be open by the time this one closes.
+                        guard isPresented || styledID == function.id else { return }
+                        styledID = isPresented ? function.id : nil
                     },
                     onCommand: { perform($0, on: function.id) },
-                    onAddSliders: { addSliders(for: function.id) },
-                    onShowPoints: { onShowPoints(function.points) },
                     onChooseColor: { chooseColor(of: function.id) },
                     onStyleChange: { registerStyle(of: function.id, from: $0, "Color and Line") },
-                    onSlide: { registerSliding(function.id, from: $0) }
+                    onSlide: { registerSliding(function.id, from: $0) },
+                    onSubmit: { focusRow(after: function.id) },
+                    onDrag: { drag(function.id, from: $0, to: $1) },
+                    onDragEnd: { endDrag(isDropped: $0) }
                 )
                 .onSubmit { focusRow(after: function.id) }
                 // Rows that were added or moved would otherwise be read out of order.
                 .accessibilitySortPriority(-Double(functions.firstIndex { $0.id == function.id } ?? 0))
                 Divider()
+                    .opacity(isDragged ? 0 : 1)
             }
+            .offset(y: isDragged ? dragOffset : 0)
+            .onGeometryChange(for: RowDrag.Span.self) { geometry in
+                let frame = geometry.frame(in: .named(Self.rowSpace))
+                return RowDrag.Span(top: frame.minY, bottom: frame.maxY)
+            } action: { spans[function.id] = $0 }
+            // On top of the others.
+            .zIndex(isDragged ? 1 : 0)
         }
     }
 
     private var keyboardButton: some View {
-        Button { isKeyboardPresented.toggle() } label: {
-            GlassButtonLabel(
-                title: "Math Keyboard",
-                systemImage: isKeyboardPresented ? "keyboard.chevron.compact.down" : "keyboard"
-            )
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .help(isKeyboardPresented ? "Close math keyboard" : "Type math symbols")
+        GlassButton(
+            title: "Math Keyboard",
+            systemImage: isKeyboardPresented ? "keyboard.chevron.compact.down" : "keyboard",
+            help: isKeyboardPresented ? "Close math keyboard" : "Type math symbols", command: .toggleKeyboard
+        ) { isKeyboardPresented.toggle() }
         .accessibilityValue(isKeyboardPresented ? "Open" : "Closed")
     }
 
@@ -167,7 +193,7 @@ struct FunctionSidebar<Buttons: View>: View {
         PopUpMenuButton(items: [
             .init(title: "Equation", systemImage: "function", action: addFunction),
             .init(title: "Table", systemImage: "tablecells", action: addTable),
-            .init(title: "Text", systemImage: "note.text", action: addText),
+            .init(title: "Text", systemImage: PlottedFunction.noteSymbol, action: addText),
         ]) {
             GlassButtonLabel(title: "Add Row", systemImage: "plus")
         }
@@ -175,6 +201,45 @@ struct FunctionSidebar<Buttons: View>: View {
         .buttonBorderShape(.circle)
         .help("Add an equation, a table or text")
     }
+
+    // MARK: Dragging a row
+
+    private static var rowSpace: String { "Rows" }
+
+    private var gap: RowDrag.Gap? {
+        drag?.gap(in: functions.map(\.id), spans: spans, scrolled: scroll.offset)
+    }
+
+    private var dragOffset: Double {
+        drag?.offset(in: functions.map(\.id), spans: spans, scrolled: scroll.offset) ?? 0
+    }
+
+    /// Both are measured in the visible part of the list.
+    private func drag(_ id: PlottedFunction.ID, from start: Double, to pointer: Double) {
+        if drag?.id == id {
+            drag?.pointer = pointer
+        } else if let span = spans[id] {
+            drag = RowDrag(id: id, grabOffset: start + scroll.offset - span.top, pointer: pointer)
+        }
+    }
+
+    private func endDrag(isDropped: Bool) {
+        guard let drag else { return }
+        let gap = gap
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+            self.drag = nil
+            if isDropped, let gap { perform(.move(drag.id, before: gap.nextID), named: "Move Row") }
+        }
+    }
+
+    /// Goes on while the pointer rests at the edge.
+    private func scrollWhileDragging(for seconds: Double) {
+        guard let drag else { return }
+        let offset = (scroll.offset + drag.scrollSpeed(height: scroll.height) * seconds).clamped(to: scroll.range)
+        if offset != scroll.offset { scrollPosition.scrollTo(y: offset) }
+    }
+
+    // MARK: Math keyboard
 
     /// Types after the click, like the keyboard would. During the click, the text field may still
     /// get its old text back for a moment, which moves the cursor to the end.
@@ -187,8 +252,8 @@ struct FunctionSidebar<Buttons: View>: View {
     /// Types into the active field, or else at the end of the function edited last.
     private func typePendingKeys() async {
         defer { pendingKeys = [] }
-        if let editor = windowReference.activeTextEditor {
-            for key in pendingKeys { key.type(into: editor) }
+        if let field = windowReference.activeField {
+            pendingKeys.forEach(field.type)
             return
         }
         if functions.allSatisfy(\.isNote) { addFunction() }
@@ -199,54 +264,48 @@ struct FunctionSidebar<Buttons: View>: View {
         for _ in 0..<100 {
             focusedID = target
             try? await Task.sleep(for: .milliseconds(20))
-            guard let editor = windowReference.activeTextEditor else { continue }
+            guard let field = windowReference.activeField else { continue }
             // Taking the focus selects all of the text.
-            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
-            for key in pendingKeys { key.type(into: editor) }
+            field.moveCursorToEnd()
+            pendingKeys.forEach(field.type)
             return
         }
     }
 
     // MARK: Changing the rows
 
-    private func addFunction() { add(.next(after: functions), named: "Add Equation") }
-    private func addTable() { add(.nextTable(after: functions), named: "Add Table") }
-    private func addText() { add(.nextNote(after: functions), named: "Add Text") }
+    private func addFunction() { add(.next(after: functions, for: dimensions), named: "Add Equation") }
+    private func addTable() { add(.nextTable(after: functions, for: dimensions), named: "Add Table") }
+    private func addText() { add(.nextNote(after: functions, for: dimensions), named: "Add Text") }
 
     private func add(_ function: PlottedFunction, named name: String) {
         perform(.insert([function], at: functions.count), named: name)
         startEditing(function.fieldID)
     }
 
-    private func addSliders(for id: PlottedFunction.ID) {
-        guard let change = functions.addingMissingSliders(for: id) else { return }
-        perform(change, named: "Add Sliders")
+    private var commandTarget: SidebarCommandTarget {
+        SidebarCommandTarget(
+            row: editedFunction.map(state), isKeyboardPresented: isKeyboardPresented, perform: perform
+        )
     }
 
-    private var commands: SidebarCommands {
-        SidebarCommands(
-            row: editedID.map(state), isKeyboardPresented: isKeyboardPresented
-        ) { command in
-            switch command {
-            case .addEquation: addFunction()
-            case .addTable: addTable()
-            case .addText: addText()
-            case .toggleKeyboard: isKeyboardPresented.toggle()
-            default: if let editedID { perform(command, on: editedID) }
-            }
+    private func perform(_ command: SidebarCommand) {
+        switch command {
+        case .addEquation: addFunction()
+        case .addTable: addTable()
+        case .addText: addText()
+        case .toggleKeyboard: isKeyboardPresented.toggle()
+        default: if let editedFunction { perform(command, on: editedFunction.id) }
         }
     }
 
-    /// The row being edited.
-    private var editedID: PlottedFunction.ID? {
-        functions.first { $0.hasField(focusedID) }?.id
-    }
+    private var editedFunction: PlottedFunction? { functions.first { $0.hasField(focusedID) } }
 
-    private func state(of id: PlottedFunction.ID) -> RowState {
-        let function = functions.first { $0.id == id }
-        return RowState(
-            isDrawable: function?.isDrawable == true, isVisible: function?.isVisible == true,
-            isFirst: functions.first?.id == id, isLast: functions.last?.id == id
+    private func state(of function: PlottedFunction) -> RowState {
+        RowState(
+            isDrawable: function.isDrawable, isVisible: function.isVisible,
+            isFirst: functions.first?.id == function.id, isLast: functions.last?.id == function.id,
+            canAddSliders: !function.missingSliders.isEmpty, hasPoints: function.hasPoints
         )
     }
 
@@ -269,6 +328,10 @@ struct FunctionSidebar<Buttons: View>: View {
             perform(.move(id, before: next), named: "Move Row")
         case .remove:
             perform(.remove([id]), named: "Remove \(function.kind)")
+        case .addSliders:
+            if let change = functions.addingMissingSliders(for: id) { perform(change, named: "Add Sliders") }
+        case .showPoints:
+            onShowPoints(function)
         case .addEquation, .addTable, .addText, .toggleKeyboard:
             break
         }
@@ -288,11 +351,9 @@ struct FunctionSidebar<Buttons: View>: View {
     /// Undoing it can be redone in turn.
     private func registerUndo(_ change: FunctionListChange, named name: String) {
         guard let undoManager = windowReference.undoManager else { return }
-        undoManager.registerStep(named: name) {
-            undoManager.registerUndo(withTarget: windowReference) { _ in
-                perform(change, named: name)
-                onReveal()
-            }
+        undoManager.registerStep(named: name, withTarget: windowReference) { _ in
+            perform(change, named: name)
+            onReveal()
         }
     }
 
@@ -300,19 +361,15 @@ struct FunctionSidebar<Buttons: View>: View {
     /// would otherwise be undone first.
     private func registerTyping() {
         defer { trackTyping() }
-        // While undoing, it would count as something to redo.
-        guard let undoManager = windowReference.undoManager,
-              !undoManager.isUndoing, !undoManager.isRedoing,
-              let unedited, let function = functions.first(where: { $0.id == unedited.id }),
+        guard windowReference.undoManager?.isUndoingOrRedoing == false, let unedited,
+              let function = functions.first(where: { $0.id == unedited.id }),
               function.typing != unedited.typing
         else { return }
         registerUndo(.setTyping(unedited.id, unedited.typing), named: "Typing")
         windowReference.forgetTyping()
     }
 
-    private func trackTyping() {
-        unedited = functions.first { $0.hasField(focusedID) }.map { ($0.id, $0.typing) }
-    }
+    private func trackTyping() { unedited = editedFunction.map { ($0.id, $0.typing) } }
 
     /// The slider already changed the text of the row.
     private func registerSliding(_ id: PlottedFunction.ID, from text: String) {
@@ -361,94 +418,124 @@ struct FunctionSidebar<Buttons: View>: View {
     }
 }
 
-/// Lets people drag the rows to another place.
-private struct ReorderContainer: ViewModifier {
-    /// Gets the row to go before, or nil for the end.
-    let onMove: (PlottedFunction.ID, PlottedFunction.ID?) -> Void
-
-    func body(content: Content) -> some View {
-        if #available(macOS 27, *) {
-            content.reorderContainer(for: PlottedFunction.self) { difference in
-                guard let id = difference.sources.first else { return }
-                switch difference.destination.position {
-                case .before(let nextID): onMove(id, nextID)
-                case .end: onMove(id, nil)
-                }
-            }
-        } else {
-            content
-        }
-    }
-}
-
 private struct FunctionRow: View {
     /// Its place in the list, counting from 1.
     let number: Int
     @Binding var function: PlottedFunction
     let state: RowState
     let note: String?
+    let usesNaturalInput: Bool
     let trailingMargin: Double
+    let isDragged: Bool
     @FocusState.Binding var focusedID: UUID?
     @Binding var isStylePresented: Bool
     let onCommand: (SidebarCommand) -> Void
-    let onAddSliders: () -> Void
-    let onShowPoints: () -> Void
     let onChooseColor: () -> Void
     /// Gets the color and line from before the change.
     let onStyleChange: (CurveStyle) -> Void
     /// Gets the text from before moving the slider.
     let onSlide: (String) -> Void
+    /// Called by Return. Text fields do so on their own.
+    let onSubmit: () -> Void
+    /// Gets where the pointer was at first and where it is, from the top of the list.
+    let onDrag: (Double, Double) -> Void
+    /// Gets whether the row is dropped, rather than going back.
+    let onDragEnd: (Bool) -> Void
 
+    static let listSpace = "List"
+    /// Whether there are other rows.
+    private var isMovable: Bool { !(state.isFirst && state.isLast) }
     private var isEditing: Bool { focusedID == function.id }
+    @GestureState private var isDragging = false
+    @GestureState private var isPressed = false
+    /// Whether the row was pressed for long enough to be picked up, but hasn't been dragged yet.
+    @State private var isHeld = false
+    /// Until the mouse button is let go. The row is still under the pointer then, which would count as a click.
+    @State private var wasDragged = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var dragging: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.listSpace))
+            .updating($isDragging) { _, isDragging, _ in isDragging = true }
+            .onChanged {
+                wasDragged = true
+                onDrag($0.startLocation.y, $0.location.y)
+            }
+            .onEnded { _ in onDragEnd(true) }
+    }
+
+    /// A click hides the function. Holding the row picks it up, and moving picks it up right away.
+    private var handle: some View {
+        handleButton
+            .overlay { Color.black.opacity(isPressed ? 0.15 : 0).allowsHitTesting(false) }
+            // A button would keep the drag to itself.
+            .highPriorityGesture(dragging, isEnabled: isMovable)
+            // Neither of them tells when it is pressed, as they wait for each other.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0).updating($isPressed) { _, isPressed, _ in isPressed = true }
+            )
+            .task(id: isPressed) {
+                guard isPressed, isMovable else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                wasDragged = true
+                isHeld = true
+            }
+            .onChange(of: isPressed) { if !isPressed { release() } }
+            .pointerStyle(isDragged || isHeld ? .grabActive : isMovable ? .grabIdle : nil)
+            .help(handleHelp)
+            // Before the rest of the row.
+            .accessibilitySortPriority(1)
+    }
+
+    @ViewBuilder private var handleButton: some View {
+        if function.isDrawable {
+            Button {
+                if !wasDragged { onCommand(.toggleVisibility) }
+            } label: {
+                RowHandle(number: number, color: function.color, isFilled: function.isVisible)
+            }
+            .buttonStyle(.plain)
+            .overlay { SecondaryClickArea { isStylePresented = true } }
+            .popover(isPresented: $isStylePresented, arrowEdge: .bottom) {
+                CurveStyleEditor(
+                    function: $function, onChooseColor: onChooseColor, onChange: onStyleChange
+                )
+            }
+            .accessibilityLabel("\(function.isVisible ? "Hide" : "Show") function \(number)")
+            .accessibilityAction(named: "Change color and line") { isStylePresented = true }
+        } else {
+            // Nothing to hide, and no color on the graph. The row has actions for moving it.
+            RowHandle(number: function.isNote ? nil : number, color: nil, isFilled: false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var handleHelp: String {
+        guard function.isDrawable else { return isMovable ? "Drag to move" : "" }
+        return (function.isVisible ? "Hide on graph" : "Show on graph")
+            + (isMovable ? " (drag to move, right-click for color and line)" : " (right-click for color and line)")
+    }
+
+    /// The button counts the click at about the same time, so it has to know a little longer.
+    private func release() {
+        isHeld = false
+        Task { if !isDragging, !isPressed { wasDragged = false } }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: function.isNote ? .top : .firstTextBaseline, spacing: 8) {
-                if function.isNote {
-                    Image(systemName: "note.text")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .accessibilityHidden(true)
-                } else if function.slider == nil {
-                    Button {
-                        onCommand(.toggleVisibility)
-                    } label: {
-                        NumberBadge(
-                            number: number, color: function.color, isFilled: function.isVisible
-                        )
-                    }
-                    .overlay { SecondaryClickArea { isStylePresented = true } }
-                    .popover(isPresented: $isStylePresented, arrowEdge: .bottom) {
-                        CurveStyleEditor(
-                            function: $function, onChooseColor: onChooseColor,
-                            onChange: onStyleChange
-                        )
-                    }
-                    .accessibilityAction(named: "Change color and line") {
-                        isStylePresented = true
-                    }
-                    .help(
-                        (function.isVisible ? "Hide on graph" : "Show on graph")
-                            + " (right-click for color and line)"
-                    )
-                    .accessibilityLabel(
-                        function.isVisible ? "Hide function \(number)" : "Show function \(number)"
-                    )
-                } else {
-                    // Nothing to hide, and no color on the graph.
-                    NumberBadge(number: number, color: .secondary.opacity(0.5), isFilled: false)
-                        .accessibilityHidden(true)
-                }
-
                 if let noteText = function.noteText {
                     NoteEditor(text: Binding { noteText } set: { function.noteText = $0 })
                         .focused($focusedID, equals: function.id)
                 } else if let table = function.table {
                     TableEditor(
                         number: number, function: $function, table: table, focusedID: $focusedID,
-                        onShowPoints: onShowPoints
+                        onShowPoints: { onCommand(.showPoints) }
                     )
+                } else if usesNaturalInput {
+                    naturalEditor
                 } else {
                     editor
                 }
@@ -464,41 +551,63 @@ private struct FunctionRow: View {
             }
             .font(.system(.title3, design: .serif))
 
-            if let message = function.errorMessage {
+            if let message = errorMessage {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(.note)
-                if !function.missingParameters.isEmpty {
-                    let isOne = function.missingParameters.count == 1
-                    Button(
-                        isOne ? "Add Slider" : "Add Sliders", systemImage: "slider.horizontal.3",
-                        action: onAddSliders
-                    )
+                if !function.missingSliders.isEmpty {
+                    let isOne = function.missingSliders.count == 1
+                    Button(isOne ? "Add Slider" : "Add Sliders", systemImage: "slider.horizontal.3") {
+                        onCommand(.addSliders)
+                    }
                     .buttonStyle(.bordered)
                     .help("Add a value to change with a slider")
                 }
             } else if case .slider(let slider) = function.statement {
                 ParameterSlider(slider: slider, text: $function.text, onSlide: onSlide)
             } else if let note {
-                Text(note)
-                    .font(.callout)
-                    .foregroundStyle(.note)
+                Text(note).formNote()
             }
         }
         .buttonStyle(.borderless)
-        .padding([.vertical, .leading], 12)
+        .frame(minHeight: 22)
+        .padding(.vertical, 12)
+        .padding(.leading, RowHandle.width + 8)
         .padding(.trailing, trailingMargin)
+        // As high as the rest makes the row.
+        .overlay(alignment: .leading) { handle }
         // The primary color fades in a sidebar of an inactive window.
         .background(Color(nsColor: .textColor).opacity(function.hasField(focusedID) ? 0.08 : 0))
+        .background { if isDragged || isHeld { Rectangle().fill(.regularMaterial).shadow(radius: 5, y: 2) } }
+        .opacity(isDragged ? 0.9 : 1)
         .contentShape(.rect)
+        // Text, cells and sliders have their own.
+        .gesture(dragging, isEnabled: isMovable)
+        // Also when the drag is canceled, which doesn't end it.
+        .onChange(of: isDragging) {
+            guard !isDragging else { return }
+            onDragEnd(false)
+            release()
+        }
         .contextMenu { RowMenu(row: state, perform: onCommand) }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(name)
+        .accessibilityGroup(name)
+        .accessibilityActions {
+            if !state.isFirst { Button("Move Up") { onCommand(.moveUp) } }
+            if !state.isLast { Button("Move Down") { onCommand(.moveDown) } }
+        }
         .onAppear {
             // A new row is ready to type in. Its field can't take focus any earlier than this.
             let isNew = function.table?.isBlank ?? (function.noteText ?? function.text).isEmpty
-            if isNew { focusedID = function.fieldID }
+            // The sidebar of another mode is there as well, but hidden.
+            if isNew, isEnabled { focusedID = function.fieldID }
         }
+    }
+
+    private var errorMessage: String? {
+        guard let message = function.errorMessage else { return nil }
+        return usesNaturalInput && function.table == nil
+            ? NaturalInput.message(message, for: function.text, in: function.dimensions.vocabulary)
+            : message
     }
 
     /// Notes have no number.
@@ -526,25 +635,44 @@ private struct FunctionRow: View {
                     .opacity(showsText ? 1 : 0)
                     .allowsHitTesting(showsText)
 
-                if let statement, !showsText {
-                    FormulaView(statement: statement, text: function.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(.rect)
-                        .onTapGesture { focusedID = function.id }
-                        .pointerStyle(.horizontalText)
-                        .accessibilityElement()
-                        .accessibilityLabel("Function \(number)")
-                        .accessibilityValue(function.text)
-                        .accessibilityHint("Edits the function")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { focusedID = function.id }
-                }
+                if let statement, !showsText { finished(statement) }
             }
             if let statement, showsText {
                 FormulaView(statement: statement, text: function.text)
                     .accessibilityHidden(true)
             }
         }
+    }
+
+    /// Always typeset. Only several pieces look different afterwards, as they go below each other.
+    private var naturalEditor: some View {
+        let pieces = isEditing ? nil : function.statement.flatMap { $0.hasSeveralPieces ? $0 : nil }
+        return ZStack(alignment: .leadingFirstTextBaseline) {
+            MathField(
+                "Function \(number)", text: $function.text, prompt: "Enter an equation",
+                in: function.dimensions.vocabulary, onSubmit: onSubmit
+            )
+            .focused($focusedID, equals: function.id)
+            .opacity(pieces == nil ? 1 : 0)
+            .allowsHitTesting(pieces == nil)
+
+            if let pieces { finished(pieces) }
+        }
+    }
+
+    /// The function while it isn't edited. Click it to do so.
+    private func finished(_ statement: MathStatement) -> some View {
+        FormulaView(statement: statement, text: function.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .onTapGesture { if !wasDragged { focusedID = function.id } }
+            .pointerStyle(.horizontalText)
+            .accessibilityElement()
+            .accessibilityLabel("Function \(number)")
+            .accessibilityValue(function.text)
+            .accessibilityHint("Edits the function")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { focusedID = function.id }
     }
 }
 
@@ -594,14 +722,11 @@ private struct ParameterSlider: View {
     var body: some View {
         let range = range
         Slider(
-            value: Binding(
-                get: { slider.value },
-                set: { value in
-                    let newText = SliderDefinition.text(text, withValue: value, in: range)
-                    dragged = (newText, range)
-                    text = newText
-                }
-            ),
+            value: Binding { slider.value } set: { value in
+                let newText = SliderDefinition.text(text, withValue: value, in: range)
+                dragged = (newText, range)
+                text = newText
+            },
             in: range
         ) {
             Text("Value of \(slider.name)")
@@ -658,33 +783,47 @@ extension View {
     }
 }
 
-/// A function's number on its color. Only an outline while the function is hidden.
-private struct NumberBadge: View {
-    let number: Int
-    let color: Color
+/// The colored end of a row, as high as the row. Shows its number, and only an outline while the function is
+/// hidden.
+struct RowHandle: View {
+    static let width = 42.0
+
+    /// Text has none.
+    let number: Int?
+    /// Missing if nothing is on the graph.
+    let color: Color?
     let isFilled: Bool
     @Environment(\.self) private var environment
 
     var body: some View {
-        Text(number, format: .number)
-            .font(.callout.weight(.semibold).monospacedDigit())
-            .foregroundStyle(isFilled ? AnyShapeStyle(numberColor) : AnyShapeStyle(.note))
-            .padding(.horizontal, 3)
-            // A circle, which only gets wider from 100 on.
-            .frame(minWidth: 22, minHeight: 22)
-            .background {
-                if isFilled {
-                    Capsule().fill(color)
-                } else {
-                    Capsule().strokeBorder(color, lineWidth: 1.5)
-                }
+        Group {
+            if let number {
+                Text(number, format: .number)
+                    .font(.callout.weight(.semibold).monospacedDigit())
+                    .minimumScaleFactor(0.5)
+                    .padding(.horizontal, 3)
+            } else {
+                Image(systemName: PlottedFunction.noteSymbol).font(.title3)
             }
-            .contentShape(.capsule)
+        }
+        .foregroundStyle(numberColor.map(AnyShapeStyle.init) ?? AnyShapeStyle(.note))
+        .frame(width: Self.width)
+        .frame(maxHeight: .infinity)
+        .background {
+            if let color {
+                Rectangle().fill(color.opacity(isFilled ? 1 : 0.12))
+                if !isFilled { Rectangle().strokeBorder(color, lineWidth: 2) }
+            } else {
+                // The primary color fades in a sidebar of an inactive window.
+                Color(nsColor: .textColor).opacity(0.05)
+            }
+        }
+        .contentShape(.rect)
     }
 
     /// Black or white, whichever has more contrast with the background.
-    private var numberColor: Color {
-        let color = color.resolve(in: environment)
+    private var numberColor: Color? {
+        guard isFilled, let color = color?.resolve(in: environment) else { return nil }
         let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen
             + 0.0722 * color.linearBlue
         return luminance > 0.179 ? .black : .white

@@ -30,6 +30,8 @@ struct PopUpMenuButton<Label: View>: View {
 struct PopUpMenuItem {
     let title: String
     let systemImage: String
+    /// Has a checkmark.
+    var isOn = false
     let action: () -> Void
 }
 
@@ -65,23 +67,17 @@ private struct MenuAnchorView: NSViewRepresentable {
 }
 
 private final class MenuItem: NSMenuItem {
-    private let handler: () -> Void
+    private var handler: () -> Void = {}
 
-    init(_ item: PopUpMenuItem) {
+    convenience init(_ item: PopUpMenuItem) {
+        self.init(title: item.title, action: #selector(choose), keyEquivalent: "")
         handler = item.action
-        super.init(title: item.title, action: #selector(choose), keyEquivalent: "")
         target = self
+        state = item.isOn ? .on : .off
         image = NSImage(systemSymbolName: item.systemImage, accessibilityDescription: nil)
         // The system hides icons in menus otherwise.
         if #available(macOS 27, *) { preferredImageVisibility = .visible }
     }
 
-    @available(*, unavailable)
-    required init(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    @objc private func choose() {
-        handler()
-    }
+    @objc private func choose() { handler() }
 }

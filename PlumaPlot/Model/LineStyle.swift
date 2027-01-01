@@ -5,7 +5,7 @@
 
 import SwiftUI
 
-enum LineStyle: String, CaseIterable {
+nonisolated enum LineStyle: String, CaseIterable, Sendable {
     case solid = "Solid", dashed = "Dashed", dotted = "Dotted"
 
     /// Longer for thicker lines, whose round ends take up part of the gaps.

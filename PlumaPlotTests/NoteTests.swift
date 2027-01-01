@@ -13,7 +13,7 @@ struct NoteTests {
             if isNote { row.noteText = text } else { row.text = text }
             rows.append(row)
         }
-        rows.updateParameters()
+        rows.updateSliderValues()
         return rows
     }
 
@@ -36,12 +36,8 @@ struct NoteTests {
     @Test func notesLeaveColorsAndSearchAlone() {
         let rows = rows()
         #expect(rows[1].colorIndex == 0)
-        var search = GraphSearch(kind: .value)
-        search.inputText = "3"
-        #expect(search.candidates(in: rows).map(\.id) == [rows[1].id])
-        #expect(search.outcome(
-            in: rows, viewport: GraphViewport(), size: CGSize(width: 800, height: 600)
-        ).points == [SearchPoint(x: 3, y: 9)])
+        #expect(GraphSearch(kind: .value).candidates(in: rows).map(\.id) == [rows[1].id])
+        #expect(outcome(.value, rows, input: "3").points == [SearchPoint(x: 3, y: 9)])
     }
 
     @Test func writingANoteKeepsTheResults() {

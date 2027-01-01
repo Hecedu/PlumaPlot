@@ -23,8 +23,7 @@ struct MathKeyboard: View {
                 }
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Math keyboard")
+        .accessibilityGroup("Math keyboard")
     }
 
     private func label(of key: MathKey) -> Text {

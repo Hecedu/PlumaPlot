@@ -5,32 +5,15 @@ import Testing
 
 /// At 60 points per unit, with (0, 0) at (400, 300), unless zoomed.
 struct PolarTests {
-    let size = CGSize(width: 800, height: 600)
-
-    func polar(_ text: String) throws -> PolarFunction {
-        guard case .polar(let polar) = try MathStatement(parsing: text) else {
-            throw MathExpression.ParseError(message: "Not a polar curve")
-        }
-        return polar
-    }
-
     func lines(
         _ text: String, zoom: Double = 1, center: CGPoint = .zero
     ) throws -> [[ParametricSampler.Sample]] {
-        var viewport = GraphViewport()
-        viewport.zoom(by: zoom)
-        viewport.center(on: center)
-        return ParametricSampler(viewport: viewport, size: size).lines(for: try polar(text))
+        let viewport = GraphViewport(center: center, scale: 60 * zoom)
+        return ParametricSampler(viewport: viewport, size: viewSize).lines(for: try polar(text))
     }
 
     func length(_ lines: [[ParametricSampler.Sample]]) -> Double {
-        var total = 0.0
-        for line in lines {
-            for (start, end) in zip(line, line.dropFirst()) {
-                total += hypot(end.point.x - start.point.x, end.point.y - start.point.y)
-            }
-        }
-        return total
+        lines.map { $0.map(\.point).pathLength }.reduce(0, +)
     }
 
     // MARK: Parsing
@@ -41,28 +24,6 @@ struct PolarTests {
     ])
     func polarCurvesAreRead(text: String, radius: Double) throws {
         #expect(try polar(text).radius(at: 0) == radius)
-    }
-
-    /// Only θ is an angle.
-    @Test(arguments: ["r = 2t", "r(t) = cos(t)", "f(θ) = cos(θ)", "w = 2θ", "cos(θ)", "speed = 3θ"])
-    func otherFunctionsStayFunctions(text: String) throws {
-        guard case .function = try MathStatement(parsing: text) else {
-            Issue.record("\(text) isn’t a function")
-            return
-        }
-    }
-
-    @Test(arguments: [
-        ("r^2 = cos(2θ)", "Write polar curves like r = 2cos(θ)"),
-        ("2cos(θ) = r", "Write polar curves like r = 2cos(θ)"),
-        ("r = 2cos(", "This function is incomplete"),
-        ("r = rθ", "Unknown name “rθ”"),
-        ("r(θ) = 2x", "Unknown variable “x”"),
-    ])
-    func mistakesAreExplained(text: String, message: String) {
-        #expect(throws: MathExpression.ParseError(message: message)) {
-            try MathStatement(parsing: text)
-        }
     }
 
     /// In half turns, so that nothing is drawn twice.
@@ -86,7 +47,7 @@ struct PolarTests {
         #expect(lines.count == 1)
         #expect(abs(length(lines) / 60 - expected) < 0.01)
         let start = try #require(lines.first?.first?.point), end = try #require(lines.last?.last?.point)
-        #expect(hypot(start.x - end.x, start.y - end.y) < 0.01)
+        #expect(start.distance(to: end) < 0.01)
     }
 
     /// Straight lines, which go through infinity.
@@ -102,9 +63,7 @@ struct PolarTests {
         // Two branches with nothing in between
         for line in try lines("r = 1/(1 - 2cos(θ))") {
             for (start, end) in zip(line, line.dropFirst()) {
-                let middle = CGPoint(
-                    x: (start.point.x + end.point.x) / 2, y: (start.point.y + end.point.y) / 2
-                )
+                let middle = start.point.moved(towards: end.point, by: 0.5)
                 let x = (middle.x - 400) / 60, y = (300 - middle.y) / 60
                 // The same curve in x and y: x^2 + y^2 = (1 + 2x)^2
                 #expect(abs(hypot(x, y) - abs(1 + 2 * x)) < 0.01)
@@ -115,7 +74,7 @@ struct PolarTests {
     @Test func jumpsAreNotJoined() throws {
         for line in try lines("r = floor(θ)") {
             for (start, end) in zip(line, line.dropFirst()) {
-                #expect(hypot(end.point.x - start.point.x, end.point.y - start.point.y) < 25)
+                #expect(start.point.distance(to: end.point) < 25)
                 let radii = [start, end].map { hypot($0.point.x - 400, $0.point.y - 300) }
                 #expect(abs(radii[0] - radii[1]) < 0.3)
             }
@@ -137,8 +96,8 @@ struct PolarTests {
         #expect(!lines.isEmpty)
         for line in lines {
             for (start, end) in zip(line, line.dropFirst()) {
-                let x = ((start.point.x + end.point.x) / 2 - 400) / scale
-                let y = 3 + (300 - (start.point.y + end.point.y) / 2) / scale
+                let middle = start.point.moved(towards: end.point, by: 0.5)
+                let x = (middle.x - 400) / scale, y = 3 + (300 - middle.y) / scale
                 #expect(abs(hypot(x, y) - 3) * scale < 0.3)
             }
         }
@@ -152,25 +111,12 @@ struct PolarTests {
 
     // MARK: Tracing
 
-    func trace(
-        _ text: String, from start: CGPoint, to end: CGPoint
-    ) throws -> CurveTracer.TracedPoint? {
-        var function = PlottedFunction(colorIndex: 0)
-        function.text = text
-        let tracer = CurveTracer(viewport: GraphViewport(), size: size)
-        guard var trace = tracer.grab(at: start, in: [function]) else { return nil }
-        trace.pointer = end
-        return tracer.point(for: trace, in: [function])
-    }
-
     @Test func pointFollowsThePointer() throws {
         // All the way around, a little outside of the circle
         for step in 0..<72 {
             let angle = Double(step) * .pi / 36
             let pointer = CGPoint(x: 400 + 200 * cos(angle), y: 300 - 200 * sin(angle))
-            let traced = try #require(
-                try trace("r = 3", from: CGPoint(x: 585, y: 300), to: pointer)
-            )
+            let traced = try #require(trace("r = 3", from: CGPoint(x: 585, y: 300), to: pointer))
             let point = try #require(traced.point)
             #expect(traced.radius == 3)
             #expect(abs(hypot(point.x, point.y) - 3) < 1e-9)
@@ -180,18 +126,18 @@ struct PolarTests {
         }
     }
 
-    @Test func onlyTheCurveCanBeGrabbed() throws {
+    @Test func onlyTheCurveCanBeGrabbed() {
         let center = CGPoint(x: 400, y: 300)
-        #expect(try trace("r = 3", from: center, to: center) == nil)
-        #expect(try trace("r = 3", from: CGPoint(x: 571, y: 300), to: center) != nil)
-        #expect(try trace("r = 3", from: CGPoint(x: 568, y: 300), to: center) == nil)
+        #expect(trace("r = 3", from: center, to: center) == nil)
+        #expect(trace("r = 3", from: CGPoint(x: 571, y: 300), to: center) != nil)
+        #expect(trace("r = 3", from: CGPoint(x: 568, y: 300), to: center) == nil)
     }
 
     /// Where the curve is negative, the point is on the opposite side.
     @Test func negativeDistancesAreTraced() throws {
         // The inner loop of the curve, up to x = 1 at an angle of pi
         let pointer = CGPoint(x: 460, y: 300)
-        let traced = try #require(try trace("r = 1 + 2cos(θ)", from: pointer, to: pointer))
+        let traced = try #require(trace("r = 1 + 2cos(θ)", from: pointer, to: pointer))
         #expect(abs(try #require(traced.radius) + 1) < 0.001)
         #expect(abs(traced.input - .pi) < 0.01)
         #expect(abs(try #require(traced.point).x - 1) < 0.001)
@@ -199,30 +145,19 @@ struct PolarTests {
 
     // MARK: Search
 
-    func outcome(_ kind: GraphSearch.Kind, _ texts: [String], at input: String = "") -> SearchOutcome {
-        let functions = texts.map { text in
-            var function = PlottedFunction(colorIndex: 0)
-            function.text = text
-            return function
-        }
-        var search = GraphSearch(kind: kind)
-        search.inputText = input
-        return search.outcome(in: functions, viewport: GraphViewport(), size: size)
-    }
-
     @Test func valueIsAtAnAngle() throws {
-        let point = try #require(outcome(.value, ["r = 2 + sin(θ)"], at: "pi/2").points.first)
+        let point = try #require(outcome(.value, functions("r = 2 + sin(θ)"), input: "pi/2").points.first)
         #expect(point == SearchPoint(x: 0, y: 3, note: "r = 3"))
-        #expect(outcome(.value, ["r = 1/θ"], at: "0").message == "Undefined here")
+        #expect(outcome(.value, functions("r = 1/θ"), input: "0").message == "Undefined here")
     }
 
     @Test func otherSearchesSaySo() {
         for kind in [GraphSearch.Kind.maximum, .minimum, .yIntercept] {
-            #expect(outcome(kind, ["r = 3"]) == .onlyValue)
+            #expect(outcome(kind, functions("r = 3")) == .onlyValue)
         }
         for other in ["x", "r = 2", "x^2 = 9", "x^2 + y^2 = 9"] {
-            #expect(outcome(.intersection, ["r = 3", other]) == .onlyValue)
-            #expect(outcome(.intersection, [other, "r = 3"]) == .onlyValue)
+            #expect(outcome(.intersection, functions("r = 3", other)) == .onlyValue)
+            #expect(outcome(.intersection, functions(other, "r = 3")) == .onlyValue)
         }
     }
 }

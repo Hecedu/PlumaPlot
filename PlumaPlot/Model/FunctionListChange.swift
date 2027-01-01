@@ -33,7 +33,7 @@ enum FunctionListChange {
 extension [PlottedFunction] {
     /// Returns the change that reverses this one, or nil if there is nothing to change.
     mutating func apply(_ change: FunctionListChange) -> FunctionListChange? {
-        defer { updateParameters() }
+        defer { updateSliderValues() }
         switch change {
         case .insert(let functions, let index):
             insert(contentsOf: functions, at: Swift.min(index, count))
@@ -72,10 +72,10 @@ extension [PlottedFunction] {
 
     /// Adds the sliders a function needs below it. Nil if it needs none.
     func addingMissingSliders(for id: PlottedFunction.ID) -> FunctionListChange? {
-        guard let index = firstIndex(where: { $0.id == id }), !self[index].missingParameters.isEmpty
+        guard let index = firstIndex(where: { $0.id == id }), !self[index].missingSliders.isEmpty
         else { return nil }
-        let sliders = self[index].missingParameters.map { name in
-            var slider = PlottedFunction.next(after: self)
+        let sliders = self[index].missingSliders.map { name in
+            var slider = PlottedFunction.next(after: self, for: self[index].dimensions)
             slider.text = "\(name) = 1"
             return slider
         }

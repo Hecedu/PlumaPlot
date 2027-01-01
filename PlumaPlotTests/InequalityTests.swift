@@ -5,24 +5,7 @@ import Testing
 
 /// At 60 points per unit, with (0, 0) at (400, 300), unless zoomed.
 struct InequalityTests {
-    let size = CGSize(width: 800, height: 600)
-
-    func inequality(_ text: String) throws -> MathInequality {
-        guard case .inequality(let inequality) = try MathStatement(parsing: text) else {
-            throw MathExpression.ParseError(message: "Not an inequality")
-        }
-        return inequality
-    }
-
-    func contour(_ text: String, zoom: Double = 1) throws -> Contour {
-        var viewport = GraphViewport()
-        viewport.zoom(by: zoom)
-        let inequality = try inequality(text)
-        return ContourFinder(
-            relation: inequality.boundary, side: inequality.isStrict ? .negative : .zeroOrPositive,
-            viewport: viewport, size: size
-        ).contour()
-    }
+    func inequality(_ text: String) throws -> MathInequality { try content(of: MathStatement(parsing: text)) }
 
     func path(_ contour: Contour) -> CGPath {
         let path = CGMutablePath()
@@ -36,7 +19,7 @@ struct InequalityTests {
 
     /// Without what sticks out of the view.
     func area(_ contour: Contour) -> Double {
-        let view = CGRect(origin: .zero, size: size)
+        let view = CGRect(origin: .zero, size: viewSize)
         var total = 0.0
         for rect in contour.areas {
             let visible = rect.intersection(view)
@@ -53,31 +36,17 @@ struct InequalityTests {
     // MARK: Parsing
 
     @Test(arguments: [
-        ("y > x^2", "y", MathInequality.Sign.greater, true), ("y < x", "y", .less, true),
+        ("y > x^2", "y", MathSign.greater, true), ("y < x", "y", .less, true),
         ("y >= x", "y", .greaterOrEqual, false), ("y ≥ x", "y", .greaterOrEqual, false),
         ("y <= x", "y", .lessOrEqual, false), ("y≤x", "y", .lessOrEqual, false),
         ("x > 3", "x", .greater, true), ("t < 3", "t", .less, true),
     ])
     func signsAreRead(
-        text: String, variable: String, sign: MathInequality.Sign, isStrict: Bool
+        text: String, variable: String, sign: MathSign, isStrict: Bool
     ) throws {
         let inequality = try inequality(text)
-        #expect(inequality.sign == sign && inequality.isStrict == isStrict)
+        #expect(inequality.sign == sign && inequality.sign.isStrict == isStrict)
         #expect(inequality.left == .variable(variable))
-    }
-
-    @Test(arguments: [
-        ("0 < x < 3", "Use only one inequality sign"),
-        ("y > x = 3", "Use only one inequality sign"),
-        ("x^2 + t^2 < 9", "Use only x and y, not x and t"),
-        ("3 < 5", "An inequality needs a variable, like x"),
-        ("y >", "This function is incomplete"),
-        ("> 3", "This function is incomplete"),
-    ])
-    func mistakesAreExplained(text: String, message: String) {
-        #expect(throws: MathExpression.ParseError(message: message)) {
-            try MathStatement(parsing: text)
-        }
     }
 
     // MARK: Shading
@@ -156,43 +125,37 @@ struct InequalityTests {
 
     /// Dashes would start over at each gap.
     @Test func boundariesAreJoined() throws {
-        #expect(try contour("x^2 + y^2 < 9").outlines.count == 1)
-        #expect(try contour("y > x^2").outlines.count == 1)
-        #expect(try contour("x^2 < 9").outlines.count == 2)
-        #expect(try contour("abs(x) + abs(y) < 3").outlines.count == 1)
-        let circle = try #require(try contour("x^2 + y^2 < 9").outlines.first)
-        let length = zip(circle, circle.dropFirst())
-            .map { hypot($1.x - $0.x, $1.y - $0.y) }.reduce(0, +)
-        #expect(abs(length - 2 * .pi * 180) < 5)
+        #expect(try contour("x^2 + y^2 < 9").lines.count == 1)
+        #expect(try contour("y > x^2").lines.count == 1)
+        #expect(try contour("x^2 < 9").lines.count == 2)
+        #expect(try contour("abs(x) + abs(y) < 3").lines.count == 1)
+        let circle = try #require(try contour("x^2 + y^2 < 9").lines.first)
+        #expect(abs(circle.pathLength - 2 * .pi * 180) < 5)
     }
 
     /// The curve is vertical where it ends, at (0, -3).
     @Test func boundariesReachTheirEnd() throws {
         let contour = try contour("y <= sqrt(x) - 3")
-        #expect(contour.outlines.count == 1)
-        let ends = contour.outlines.flatMap { [$0.first!, $0.last!] }
+        #expect(contour.lines.count == 1)
+        let ends = contour.lines.flatMap { [$0.first!, $0.last!] }
         #expect(ends.contains { hypot($0.x - 400, $0.y - 480) < 1.5 })
     }
 
     /// The half without values shouldn't make the rest be drawn roughly.
     @Test func undefinedPartsDoNotCountAsDense() throws {
-        #expect(try contour("y > sqrt(x)").outlines.count == 1)
-        #expect(try contour("y < ln(x)").outlines.count == 1)
+        #expect(try contour("y > sqrt(x)").lines.count == 1)
+        #expect(try contour("y < ln(x)").lines.count == 1)
     }
 
     // MARK: Everything else
 
     @Test func inequalitiesAreNotTracedOrSearched() {
-        var functions = ["y > x^2", "x"].map { text in
-            var function = PlottedFunction(colorIndex: 0)
-            function.text = text
-            return function
-        }
+        var functions = functions("y > x^2", "x")
         let search = GraphSearch()
         #expect(search.selection(in: functions).first?.id == functions[1].id)
         functions.removeLast()
         #expect(search.needsFunction(in: functions))
-        let tracer = CurveTracer(viewport: GraphViewport(), size: size)
+        let tracer = CurveTracer(viewport: GraphViewport(), size: viewSize)
         #expect(tracer.grab(at: CGPoint(x: 400, y: 300), in: functions) == nil)
     }
 }

@@ -1,10 +1,30 @@
 //
-//  CurveStyle.swift
+//  CurveStyleEditor.swift
 //  PlumaPlot
 //
 
-import AppKit
 import SwiftUI
+
+extension EnvironmentValues {
+    /// Whether the surfaces of the 3D graph have lines to choose a style for.
+    @Entry var isSurfaceGridShown = true
+}
+
+/// Only has half points, but no marks for them, as a slider with steps would.
+struct ThicknessSlider: View {
+    let title: String
+    @Binding var thickness: Double
+
+    var body: some View {
+        Slider(
+            value: Binding { thickness } set: { thickness = ($0 * 2).rounded() / 2 },
+            in: PlottedFunction.thicknessRange
+        ) {
+            Text(title)
+        }
+        .labelsHidden()
+    }
+}
 
 /// The settings for how a function looks on the graph.
 struct CurveStyleEditor: View {
@@ -14,8 +34,10 @@ struct CurveStyleEditor: View {
     /// Called when this goes away if something changed, with how it was before.
     let onChange: (CurveStyle) -> Void
     @State private var oldStyle: CurveStyle?
+    @Environment(\.isSurfaceGridShown) private var isSurfaceGridShown
 
     var body: some View {
+        let hasHiddenLines = function.isSurface && !isSurfaceGridShown
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 ForEach(PlottedFunction.palette.indices, id: \.self) { index in
@@ -47,25 +69,24 @@ struct CurveStyleEditor: View {
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityHidden(true)
-                // Rounds by itself, as a slider with steps draws a mark for each.
-                Slider(
-                    value: Binding { function.thickness } set: {
-                        function.thickness = ($0 * 2).rounded() / 2
-                    },
-                    in: PlottedFunction.thicknesses
-                ) {
-                    Text("Thickness")
-                }
-                .labelsHidden()
+                ThicknessSlider(title: "Thickness", thickness: $function.thickness)
             }
+            // The points of a table are still shown.
+            .disabled(hasHiddenLines && function.spacePoints.isEmpty)
 
             if !function.lineStyles.isEmpty {
                 Picker("Style", selection: $function.lineStyle) {
                     ForEach(function.lineStyles, id: \.self) { Text($0.rawValue) }
                 }
-                .pickerStyle(.segmented)
+                .segmentedPicker()
                 .buttonSizing(.flexible)
                 .labelsHidden()
+                .disabled(hasHiddenLines)
+            }
+
+            if hasHiddenLines {
+                Text("Lines on surfaces are hidden. To show them, choose View > 3D View > Surface Grid.")
+                    .formNote(in: .secondary)
             }
         }
         // Not the one for math, which the popover gets from the row
@@ -97,7 +118,7 @@ struct CurveStyleEditor: View {
     }
 }
 
-/// The color panel of the system, for one function at a time.
+/// The color panel of the system, for one function or color of a palette at a time.
 ///
 /// SwiftUI's `ColorPicker` stops working when it goes away, and a popover closes as soon as the
 /// panel is clicked.
@@ -105,8 +126,12 @@ final class ColorPanel: NSObject {
     static let shared = ColorPanel()
 
     private var onChange: (Color) -> Void = { _ in }
+    /// Counts how often it was opened.
+    private var session = 0
 
-    func open(with color: Color, onChange: @escaping (Color) -> Void) {
+    /// Returns a number to close it with.
+    @discardableResult
+    func open(with color: Color, onChange: @escaping (Color) -> Void) -> Int {
         let panel = NSColorPanel.shared
         // Not reported as a change to the function it was open for before.
         self.onChange = { _ in }
@@ -116,6 +141,15 @@ final class ColorPanel: NSObject {
         panel.setTarget(self)
         panel.setAction(#selector(change))
         panel.orderFront(nil)
+        session += 1
+        return session
+    }
+
+    /// Unless it has been opened for something else since.
+    func close(_ session: Int) {
+        guard session == self.session else { return }
+        onChange = { _ in }
+        NSColorPanel.shared.close()
     }
 
     @objc func change(_ panel: NSColorPanel) {

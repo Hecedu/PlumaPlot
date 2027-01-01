@@ -85,20 +85,31 @@ nonisolated struct MathKey: Equatable, Sendable {
         }
         return (before + after, before.utf16.count)
     }
+}
 
+/// Something the math keyboard types into.
+protocol MathKeyTarget: NSResponder {
+    func type(_ key: MathKey)
+    func moveCursorToEnd()
+}
+
+extension NSTextView: MathKeyTarget {
     /// Types like the keyboard does, so the field notices and the change can be undone.
-    @MainActor func type(into editor: NSTextView) {
-        editor.unmarkText()
-        editor.breakUndoCoalescing()
-        let selection = editor.selectedRange()
-        let selectedText = (editor.string as NSString).substring(with: selection)
-        if let edit = edit(selection: selectedText) {
-            editor.insertText(edit.text, replacementRange: selection)
-            editor.setSelectedRange(NSRange(location: selection.location + edit.cursor, length: 0))
+    func type(_ key: MathKey) {
+        unmarkText()
+        breakUndoCoalescing()
+        let selection = selectedRange()
+        if let edit = key.edit(selection: (string as NSString).substring(with: selection)) {
+            insertText(edit.text, replacementRange: selection)
+            setSelectedRange(NSRange(location: selection.location + edit.cursor, length: 0))
         } else {
-            editor.deleteBackward(nil)
+            deleteBackward(nil)
         }
-        editor.scrollRangeToVisible(editor.selectedRange())
+        scrollRangeToVisible(selectedRange())
+    }
+
+    func moveCursorToEnd() {
+        setSelectedRange(NSRange(location: string.utf16.count, length: 0))
     }
 }
 

@@ -6,7 +6,7 @@
 import SwiftUI
 
 /// How a function looks on the graph.
-struct CurveStyle: Equatable {
+nonisolated struct CurveStyle: Equatable, Sendable {
     var colorIndex: Int
     var customColor: Color?
     var thickness: Double
@@ -20,11 +20,13 @@ struct PlottedFunction: Identifiable {
     var colorIndex: Int {
         didSet { customColor = nil }
     }
+    /// Which graph it is on.
+    var dimensions = GraphDimensions.two
     /// Used instead of one from the palette.
     var customColor: Color?
     /// How wide its line is, in points.
     var thickness = 2.0
-    static let thicknesses = 1.0...10
+    nonisolated static let thicknessRange = 1.0...10
     /// One of `lineStyles`.
     var lineStyle: LineStyle {
         get { lineStyles.contains(chosenLineStyle) ? chosenLineStyle : lineStyles.first ?? .solid }
@@ -61,6 +63,8 @@ struct PlottedFunction: Identifiable {
     /// The words of a note, which has nothing on the graph.
     var noteText: String?
     var isNote: Bool { noteText != nil }
+    /// A letter in a frame, as for the text boxes of other apps. Lines of text would look like a grip.
+    static let noteSymbol = "character.textbox"
 
     /// What the menus and VoiceOver call it.
     var kind: String {
@@ -80,7 +84,7 @@ struct PlottedFunction: Identifiable {
     var content: Content { Content(text: text, table: table) }
 
     /// Everything that is typed in its row.
-    struct Typing: Equatable {
+    nonisolated struct Typing: Equatable, Sendable {
         var text = ""
         var table: DataTable?
         var noteText: String?
@@ -99,18 +103,21 @@ struct PlottedFunction: Identifiable {
     private(set) var statement: MathStatement?
     /// Written as text or in a table.
     private(set) var points: [CGPoint] = []
-    /// The best-fit line, if the table shows one.
-    private(set) var fit: LineFit?
+    /// The same for the 3D graph.
+    private(set) var spacePoints: [SpacePoint] = []
+    var hasPoints: Bool { !points.isEmpty || !spacePoints.isEmpty }
+    /// The best-fit line or plane of a table, and how well it fits.
+    private(set) var fitTexts: (formula: String, rSquared: String?)?
     /// The cells of the table that aren't numbers.
     private(set) var invalidCells: Set<DataTable.Cell.ID> = []
     private(set) var errorMessage: String?
     /// The letters to add sliders for, if that is all it takes to fix the error.
-    private(set) var missingParameters: [String] = []
+    private(set) var missingSliders: [String] = []
     /// The letter this defines, even if another row already has.
     private(set) var slider: SliderDefinition?
 
-    /// The values of the letters it uses, from the sliders. See `updateParameters`.
-    private(set) var parameters: [String: Double] = [:]
+    /// The values of the letters it uses. See `updateSliderValues`.
+    private(set) var sliderValues: [String: Double] = [:]
     /// Whether another row already defines the same letter.
     private var isRepeated = false
 
@@ -120,27 +127,52 @@ struct PlottedFunction: Identifiable {
         return expression
     }
 
+    /// What it is on the 3D graph.
+    var spaceStatement: SpaceStatement? {
+        guard case .space(let statement) = statement else { return nil }
+        return statement
+    }
+
     /// Not areas, points and sliders, which have nothing to find. Mistakes are explained instead.
     var isSearchable: Bool {
         switch statement {
-        case .inequality, .points, .slider: false
+        case .inequality, .points, .slider, .space(.inequality), .space(.points): false
         // Only the line of a table can be searched.
         case nil: table == nil && !isNote
         default: true
         }
     }
 
-    /// Whether it is an equation in one or two variables, rather than a function.
-    var isEquation: Bool {
+    /// Whether it is a surface or a solid, whose lines are those of the surface grid.
+    var isSurface: Bool {
         switch statement {
-        case .equation, .relation: true
+        case .space(.function), .space(.cylindrical), .space(.spherical), .space(.surface), .space(.equation),
+             .space(.inequality):
+            true
+        default: false
+        }
+    }
+
+    /// Whether its max and min can be searched in a range. Mistakes are explained instead.
+    var hasExtrema: Bool {
+        switch statement {
+        case .function, .space(.function), nil: true
         default: false
         }
     }
 
     /// What a value is searched at.
-    var inputName: String {
-        statement?.curve?.inputName ?? (inputAxis == .vertical ? "y" : "x")
+    var inputNames: [String] {
+        switch statement {
+        case .space(.function(let function)):
+            [function.inputAxes.first.name, function.inputAxes.second.name]
+        case .space(.cylindrical): ["θ", "z"]
+        case .space(.spherical): ["θ", "φ"]
+        case .space(.curve(let curve)): [curve.inputName]
+        case .space(.surface(let surface)): surface.inputNames
+        default:
+            dimensions == .two ? [statement?.curve?.inputName ?? inputAxis?.name ?? "x"] : ["x", "y"]
+        }
     }
 
     /// The axis to follow its curve along. The lines of an equation in one variable run across the
@@ -150,7 +182,7 @@ struct PlottedFunction: Identifiable {
         case .function(let expression): expression.inputAxis
         case .equation(let equation): equation.variableAxis.other
         case .relation: .horizontal
-        case .polar, .parametric, .points, .slider, .inequality, nil: nil
+        case .polar, .parametric, .points, .slider, .inequality, .space, nil: nil
         }
     }
 
@@ -160,16 +192,17 @@ struct PlottedFunction: Identifiable {
     var lineStyles: [LineStyle] {
         switch statement {
         // A solid line would include the boundary.
-        case .inequality(let inequality) where inequality.isStrict: [.dashed, .dotted]
-        case .points: []
+        case .inequality(let inequality) where inequality.sign.isStrict: [.dashed, .dotted]
+        case .space(.inequality(let inequality)) where inequality.sign.isStrict: [.dashed, .dotted]
+        case .points, .space(.points): []
         case nil where table != nil: []
         default: LineStyle.allCases
         }
     }
 
-    var isBlank: Bool { table == nil && !isNote && text.allSatisfy(\.isWhitespace) }
+    var isBlank: Bool { table == nil && !isNote && text.isBlank }
     /// The text, or the best-fit line of a table.
-    var title: String { fit?.text ?? text }
+    var title: String { fitTexts?.formula ?? text }
 
     /// Whether an ID is that of its text field, or of a cell of the table.
     func hasField(_ id: UUID?) -> Bool {
@@ -179,17 +212,17 @@ struct PlottedFunction: Identifiable {
 
     /// The field to type in: the text, or the first free cell of a table.
     var fieldID: UUID {
-        guard let table, let row = table.rows.last else { return id }
-        return row.x.isBlank ? row.x.id : row.y.id
+        table?.freeCell?.id ?? id
     }
 
     private mutating func parse() {
         statement = nil
         errorMessage = nil
-        missingParameters = []
+        missingSliders = []
         slider = nil
         points = []
-        fit = nil
+        spacePoints = []
+        fitTexts = nil
         invalidCells = []
         if let table {
             read(table)
@@ -197,7 +230,7 @@ struct PlottedFunction: Identifiable {
         }
         guard !isBlank, !isNote else { return }
         do {
-            let statement = try MathStatement(parsing: text, parameters: parameters)
+            let statement = try MathStatement(parsing: text, sliderValues: sliderValues, for: dimensions)
             if case .slider(let slider) = statement { self.slider = slider }
             if let slider, isRepeated {
                 errorMessage = "“\(slider.name)” already has a slider"
@@ -205,26 +238,42 @@ struct PlottedFunction: Identifiable {
                 self.statement = statement
             }
             if case .points(let list) = statement { points = list.points }
+            if case .space(.points(let list)) = statement { spacePoints = list.points }
         } catch {
             errorMessage = error.message
-            missingParameters = MathStatement.missingParameters(in: text, parameters: parameters)
-            if !missingParameters.isEmpty {
-                let names = missingParameters.formatted(.list(type: .and))
+            missingSliders = MathStatement.missingSliders(
+                in: text, sliderValues: sliderValues, for: dimensions
+            )
+            if !missingSliders.isEmpty {
+                let names = missingSliders.formatted(.list(type: .and))
                 errorMessage = "No value for \(names) yet"
             }
         }
     }
 
     private mutating func read(_ table: DataTable) {
-        (points, invalidCells) = table.values(parameters: parameters)
+        let (places, invalidCells) = table.points(sliderValues: sliderValues)
+        self.invalidCells = invalidCells
+        if dimensions == .two {
+            points = places.map { CGPoint(x: $0.x, y: $0.y) }
+        } else {
+            spacePoints = places
+        }
         if table.isCutOff {
             errorMessage = "Tables have up to \(DataTable.maximumRowCount) rows"
         } else if !invalidCells.isEmpty {
             errorMessage = "Enter numbers, like 2 or 1/2"
         }
-        guard table.showsLine else { return }
-        if let line = LineFit(points: points), let expression = try? MathExpression(line) {
-            fit = line
+        guard table.showsBestFit else { return }
+        if dimensions == .three {
+            if let plane = PlaneFit(points: spacePoints), let function = try? SpaceFunction(plane) {
+                fitTexts = (plane.text, plane.rSquaredText)
+                statement = .space(.function(function))
+            } else if errorMessage == nil {
+                errorMessage = "A plane needs three points that aren’t on a line"
+            }
+        } else if let line = LineFit(points: points), let expression = try? MathExpression(line) {
+            fitTexts = (line.text, line.rSquaredText)
             statement = .function(expression)
         } else if errorMessage == nil {
             errorMessage = "A line needs two points with different x values"
@@ -233,13 +282,15 @@ struct PlottedFunction: Identifiable {
 
     private func uses(_ name: String) -> Bool {
         guard let table else { return text.contains(name) }
-        return table.rows.contains { $0.x.text.contains(name) || $0.y.text.contains(name) }
+        return table.rows.contains { row in
+            table.columns.contains { row[keyPath: $0].text.contains(name) }
+        }
     }
 
-    fileprivate mutating func update(parameters: [String: Double], isRepeated: Bool) {
-        let used = parameters.filter { uses($0.key) }
-        guard used != self.parameters || isRepeated != self.isRepeated else { return }
-        self.parameters = used
+    fileprivate mutating func update(sliderValues: [String: Double], isRepeated: Bool) {
+        let used = sliderValues.filter { uses($0.key) }
+        guard used != self.sliderValues || isRepeated != self.isRepeated else { return }
+        self.sliderValues = used
         self.isRepeated = isRepeated
         parse()
     }
@@ -251,21 +302,29 @@ extension [PlottedFunction] {
         1 + prefix { $0.id != id }.count { !$0.isNote }
     }
 
+    /// An empty function to edit, or a new one if there is none.
+    mutating func showBlank(for dimensions: GraphDimensions = .two) -> PlottedFunction.ID {
+        if !contains(where: \.isBlank) { append(.next(after: self, for: dimensions)) }
+        let index = firstIndex(where: \.isBlank)!
+        self[index].isVisible = true
+        return self[index].id
+    }
+
     /// Gives all functions the values of the sliders. Of several for one letter, the first counts.
-    mutating func updateParameters() {
-        var parameters: [String: Double] = [:]
+    mutating func updateSliderValues() {
+        var sliderValues: [String: Double] = [:]
         var repeatedIDs: Set<PlottedFunction.ID> = []
         for function in self {
             guard let slider = function.slider else { continue }
-            if parameters[slider.name] == nil {
-                parameters[slider.name] = slider.value
+            if sliderValues[slider.name] == nil {
+                sliderValues[slider.name] = slider.value
             } else {
                 repeatedIDs.insert(function.id)
             }
         }
         for index in indices {
             self[index].update(
-                parameters: parameters, isRepeated: repeatedIDs.contains(self[index].id)
+                sliderValues: sliderValues, isRepeated: repeatedIDs.contains(self[index].id)
             )
         }
     }
@@ -273,7 +332,7 @@ extension [PlottedFunction] {
 
 extension PlottedFunction {
     /// Ordered so that neighboring colors stay distinguishable with color blindness.
-    static let palette: [(name: String, color: Color)] = [
+    nonisolated static let palette: [(name: String, color: Color)] = [
         ("Blue", .adaptive(light: 0x257DE0, dark: 0x338CED)),
         ("Orange", .adaptive(light: 0xF47230, dark: 0xE76624)),
         ("Teal", .adaptive(light: 0x00B894, dark: 0x00A888)),
@@ -285,39 +344,47 @@ extension PlottedFunction {
     ]
 
     /// A new function in the least used color, preferring earlier palette entries.
-    static func next(after functions: [PlottedFunction]) -> PlottedFunction {
+    static func next(
+        after functions: [PlottedFunction], for dimensions: GraphDimensions = .two
+    ) -> PlottedFunction {
         let uses = palette.indices.map { index in
             // Sliders and notes aren't on the graph.
             functions.count {
                 $0.colorIndex == index && $0.customColor == nil && $0.slider == nil && !$0.isNote
             }
         }
-        return PlottedFunction(colorIndex: uses.firstIndex(of: uses.min()!)!)
+        return PlottedFunction(
+            colorIndex: uses.firstIndex(of: uses.min()!)!, dimensions: dimensions,
+            thickness: UserDefaults.app.newLineThickness
+        )
     }
 
-    static func nextNote(after functions: [PlottedFunction]) -> PlottedFunction {
-        var function = next(after: functions)
+    static func nextNote(
+        after functions: [PlottedFunction], for dimensions: GraphDimensions = .two
+    ) -> PlottedFunction {
+        var function = next(after: functions, for: dimensions)
         function.noteText = ""
         return function
     }
 
-    static func nextTable(after functions: [PlottedFunction]) -> PlottedFunction {
-        var function = next(after: functions)
-        function.table = DataTable()
+    static func nextTable(
+        after functions: [PlottedFunction], for dimensions: GraphDimensions = .two
+    ) -> PlottedFunction {
+        var function = next(after: functions, for: dimensions)
+        function.table = DataTable(dimensions: dimensions)
         return function
     }
 }
 
-private extension Color {
+private nonisolated extension Color {
     static func adaptive(light: Int, dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let hex = isDark ? dark : light
+            // One made from a `Color` would be in the extended color space, also in exported files.
             return NSColor(
-                srgbRed: CGFloat(hex >> 16 & 0xFF) / 255,
-                green: CGFloat(hex >> 8 & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255,
-                alpha: 1
+                srgbRed: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255,
+                blue: Double(hex & 0xFF) / 255, alpha: 1
             )
         })
     }

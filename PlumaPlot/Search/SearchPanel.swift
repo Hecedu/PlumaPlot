@@ -8,6 +8,7 @@ import SwiftUI
 /// Floats over the graph to pick a search and list what it found.
 struct SearchPanel: View {
     @Binding var search: GraphSearch
+    var dimensions = GraphDimensions.two
     let functions: [PlottedFunction]
     let outcome: SearchOutcome
     let format: (Double) -> String
@@ -23,7 +24,8 @@ struct SearchPanel: View {
     let onClose: () -> Void
 
     @FocusState private var isInputFocused: Bool
-    @FocusState private var isRangeFocused: Bool
+    /// The variable of the range whose start is being typed.
+    @FocusState private var focusedRange: String?
 
     var body: some View {
         let selection = search.selection(in: functions)
@@ -33,16 +35,11 @@ struct SearchPanel: View {
                 Text("Search")
                     .font(.headline)
                 Spacer()
-                Button(action: onClose) {
-                    // Larger than the symbol, so it is easy to hit.
-                    Label("Close Search", systemImage: "xmark")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 24, height: 24)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.borderless)
+                IconButton(
+                    title: "Close Search", systemImage: "xmark", help: "Close search (Esc)",
+                    width: 24, height: 24, action: onClose
+                )
                 .keyboardShortcut(.cancelAction)
-                .help("Close search (Esc)")
             }
 
             kinds
@@ -62,18 +59,13 @@ struct SearchPanel: View {
                         }
                     }
                     if search.kind == .value {
-                        row("At \(first.inputName) =") {
-                            TextField("At", text: $search.inputText, prompt: Text("2 or pi/2"))
-                                .textFieldStyle(.roundedBorder)
-                                .accessibilityLabel("\(first.inputName.uppercased()) value")
-                                .autocorrectionDisabled()
-                                .focused($isInputFocused)
-                                .onSubmit(onSubmit)
+                        valueRow(first.inputNames[0], text: $search.inputText, prompt: "2 or pi/2")
+                            .focused($isInputFocused)
+                        if first.inputNames.count > 1 {
+                            valueRow(first.inputNames[1], text: $search.secondInputText, prompt: "0")
                         }
                     }
-                    if search.kind.isExtremum, !first.isEquation, first.statement?.curve == nil {
-                        rangeRows(isSideways: first.inputAxis == .vertical)
-                    }
+                    if search.kind.isExtremum, first.hasExtrema { rangeRows(first.inputNames) }
                 }
                 .labelsHidden()
             }
@@ -85,7 +77,12 @@ struct SearchPanel: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
         .onAppear(perform: focusInput)
         .onChange(of: search.kind, focusInput)
-        .onChange(of: search.usesRange) { isRangeFocused = search.usesRange }
+        .onChange(of: search.usesRange) {
+            focusedRange = search.usesRange ? selection.first?.inputNames.first : nil
+        }
+        .padding(12)
+        // Below the switch between the modes.
+        .padding(.top, ModeSwitch.height + 8)
     }
 
     /// Not without a function, or the field would take the focus once one is being typed.
@@ -100,52 +97,64 @@ struct SearchPanel: View {
                 (row: [GraphSearch.Kind]) in
                 HStack(spacing: 4) {
                     ForEach(row, id: \.self) { kind in
-                        Button(kind.title) { search.kind = kind }
+                        Button(kind.title(for: dimensions)) { search.kind = kind }
                             .buttonStyle(KindStyle(isSelected: search.kind == kind))
                             .accessibilityAddTraits(search.kind == kind ? .isSelected : [])
                     }
                 }
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Find")
+        .accessibilityGroup("Find")
     }
 
-    @ViewBuilder private func rangeRows(isSideways: Bool) -> some View {
+    private func valueRow(_ name: String, text: Binding<String>, prompt: String) -> some View {
+        row("At \(name) =") {
+            TextField("At", text: text, prompt: Text(prompt))
+                .borderedField(label: "\(name.uppercased()) value")
+                .autocorrectionDisabled()
+                .onSubmit(onSubmit)
+        }
+    }
+
+    /// - Parameter names: Of the variables, one or two.
+    @ViewBuilder private func rangeRows(_ names: [String]) -> some View {
         row("In") {
             Picker("Search in", selection: $search.usesRange) {
                 Text("Visible Part").tag(false)
                 Text("Range").tag(true)
             }
-            .pickerStyle(.segmented)
+            .segmentedPicker()
         }
         if search.usesRange {
-            let variable = isSideways ? "y" : "x"
-            row("\(variable) from") {
-                HStack(alignment: .firstTextBaseline) {
-                    rangeField("Start", text: $search.rangeStart, prompt: "0")
-                        .focused($isRangeFocused)
-                    Text("to")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    rangeField("End", text: $search.rangeEnd, prompt: "2pi")
-                }
-                .onSubmit(onSearchRange)
-            }
+            rangeRow(names[0], range: $search.range)
+            if names.count > 1 { rangeRow(names[1], range: $search.secondRange) }
             GridRow {
                 Color.clear.frame(width: 0, height: 0)
                 Button("Search", action: onSearchRange)
-                    .disabled(search.hasRangeResults(in: functions))
+                    .disabled(search.rangeOutcome(in: functions) != nil)
                     .accessibilityLabel("Search range")
             }
         }
     }
 
+    private func rangeRow(_ name: String, range: Binding<TypedRange>) -> some View {
+        row("\(name) from") {
+            HStack(alignment: .firstTextBaseline) {
+                rangeField(dimensions == .two ? "Start" : "\(name) start", text: range.start, prompt: "0")
+                    .focused($focusedRange, equals: name)
+                Text("to")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                rangeField(dimensions == .two ? "End" : "\(name) end", text: range.end, prompt: "2pi")
+            }
+            .onSubmit(onSearchRange)
+        }
+    }
+
     private func rangeField(_ title: String, text: Binding<String>, prompt: String) -> some View {
         TextField(title, text: text, prompt: Text(prompt))
-            .textFieldStyle(.roundedBorder)
+            .borderedField(label: "\(title) of range")
             .autocorrectionDisabled()
-            .accessibilityLabel("\(title) of range")
     }
 
     private func row(_ title: String, @ViewBuilder content: () -> some View) -> some View {
@@ -205,20 +214,12 @@ struct SearchPanel: View {
                 pageButton("Next Page", systemImage: "chevron.right", page: page + 1)
             }
         }
-        .buttonStyle(.borderless)
         .padding(.leading, 6)
     }
 
     private func pageButton(_ title: String, systemImage: String, page: Int) -> some View {
-        Button { search.page = page } label: {
-            // Larger than the symbol, so it is easy to hit.
-            Label(title, systemImage: systemImage)
-                .labelStyle(.iconOnly)
-                .frame(width: 28, height: 22)
-                .contentShape(.rect)
-        }
-        .disabled(!(0..<outcome.pageCount).contains(page))
-        .help(title)
+        IconButton(title: title, systemImage: systemImage, help: title, height: 22) { search.page = page }
+            .disabled(!(0..<outcome.pageCount).contains(page))
     }
 
     @ViewBuilder private var results: some View {
@@ -247,10 +248,7 @@ struct SearchPanel: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         if let message = outcome.message {
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(message).formNote(in: .secondary)
         }
         if search.needsFunction(in: functions) {
             Button("Add Function", systemImage: "plus", action: onAddFunction)
@@ -297,15 +295,11 @@ private struct ResultRow: View {
             .help("Center on this point")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-            Button(action: copy) {
-                Label("Copy Point", systemImage: wasCopied ? "checkmark" : "doc.on.doc")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 24, height: 22)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
+            IconButton(
+                title: "Copy Point", systemImage: wasCopied ? "checkmark" : "doc.on.doc",
+                help: "Copy \(point.copyText(format: format))", width: 24, height: 22, action: copy
+            )
             .opacity(isHovered || wasCopied ? 1 : 0.35)
-            .help("Copy \(point.copyText(format: format))")
             .accessibilityValue(wasCopied ? "Copied" : "")
         }
         .padding(.leading, 6)
@@ -325,11 +319,19 @@ private struct ResultRow: View {
 
     private var coordinates: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 12) {
-                Text("x = \(format(point.x))")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("y = \(format(point.y))")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if let z = point.z {
+                    // Together, so that they are all as large.
+                    Text("x = \(format(point.x))  y = \(format(point.y))  z = \(format(z))")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(spacing: 12) {
+                        Text("x = \(format(point.x))")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("y = \(format(point.y))")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
             .monospacedDigit()
             .lineLimit(1)
@@ -369,5 +371,4 @@ private extension NSImage {
         format: { $0.formatted() }, hoveredPoint: .constant(nil), selectedPoint: nil,
         onSelect: { _ in }, onSubmit: {}, onSearchRange: {}, onAddFunction: {}, onClose: {}
     )
-    .padding()
 }

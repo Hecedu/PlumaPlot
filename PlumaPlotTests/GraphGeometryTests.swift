@@ -4,35 +4,32 @@ import Testing
 @testable import PlumaPlot
 
 struct GraphGeometryTests {
-    let size = CGSize(width: 800, height: 600)
-
     func curves(_ text: String, viewport: GraphViewport = GraphViewport()) throws -> [[CGPoint]] {
         let expression = try MathExpression(parsing: text)
-        return CurveSampler(viewport: viewport, size: size).segments(for: expression)
+        return CurveSampler(viewport: viewport, size: viewSize).segments(for: expression)
     }
 
     // MARK: Viewport
 
     @Test func originIsCenteredAndYPointsUp() {
         let viewport = GraphViewport()
-        #expect(viewport.screenPoint(x: 0, y: 0, in: size) == CGPoint(x: 400, y: 300))
-        #expect(viewport.screenPoint(x: 0, y: 1, in: size).y < 300)
+        #expect(viewport.screenPoint(x: 0, y: 0, in: viewSize) == CGPoint(x: 400, y: 300))
+        #expect(viewport.screenPoint(x: 0, y: 1, in: viewSize).y < 300)
     }
 
     @Test func panningMovesContentWithThePointer() {
         var viewport = GraphViewport()
         viewport.pan(by: CGSize(width: 30, height: 20))
-        #expect(viewport.screenPoint(x: 0, y: 0, in: size) == CGPoint(x: 430, y: 320))
+        #expect(viewport.screenPoint(x: 0, y: 0, in: viewSize) == CGPoint(x: 430, y: 320))
     }
 
     @Test func zoomKeepsThePointUnderThePointerFixed() {
         var viewport = GraphViewport()
         let anchor = CGPoint(x: 650, y: 120)
-        let before = viewport.mathPoint(at: anchor, in: size)
-        viewport.zoom(by: 2.5, around: anchor, in: size)
-        let after = viewport.mathPoint(at: anchor, in: size)
-        #expect(abs(before.x - after.x) < 1e-9)
-        #expect(abs(before.y - after.y) < 1e-9)
+        let before = viewport.mathPoint(at: anchor, in: viewSize)
+        viewport.zoom(by: 2.5, around: anchor, in: viewSize)
+        let after = viewport.mathPoint(at: anchor, in: viewSize)
+        #expect(before.distance(to: after) < 1e-9)
     }
 
     @Test func zoomIsBounded() {

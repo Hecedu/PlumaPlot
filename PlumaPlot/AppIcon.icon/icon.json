@@ -1,161 +1,111 @@
 {
-  "fill-specializations": [
+  "fill-specializations" : [
     {
-      "value": {
-        "linear-gradient": [
+      "value" : {
+        "linear-gradient" : [
           "srgb:0.18431,0.49020,0.30980,1.00000",
           "srgb:0.07059,0.24706,0.17255,1.00000"
-        ],
-        "orientation": {
-          "start": {
-            "x": 0.5,
-            "y": 0
-          },
-          "stop": {
-            "x": 0.5,
-            "y": 1
-          }
-        }
+        ]
       }
     },
     {
-      "appearance": "dark",
-      "value": {
-        "linear-gradient": [
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
           "srgb:0.09412,0.24706,0.16863,1.00000",
           "srgb:0.03137,0.10196,0.07059,1.00000"
-        ],
-        "orientation": {
-          "start": {
-            "x": 0.5,
-            "y": 0
-          },
-          "stop": {
-            "x": 0.5,
-            "y": 1
-          }
-        }
+        ]
       }
     }
   ],
-  "groups": [
+  "groups" : [
     {
-      "name": "Curve",
-      "layers": [
+      "layers" : [
         {
-          "glass": true,
-          "image-name": "curve.svg",
-          "name": "curve",
-          "fill": {
-            "linear-gradient": [
+          "fill" : {
+            "linear-gradient" : [
               "srgb:1.00000,0.96471,0.90980,1.00000",
               "srgb:1.00000,0.85098,0.65882,1.00000"
-            ],
-            "orientation": {
-              "start": {
-                "x": 0.5,
-                "y": 0
-              },
-              "stop": {
-                "x": 0.5,
-                "y": 1
-              }
-            }
-          }
+            ]
+          },
+          "glass" : true,
+          "image-name" : "curve.svg",
+          "name" : "curve"
         }
       ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.5
+      "name" : "Curve",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
       },
-      "specular": true,
-      "translucency": {
-        "enabled": false,
-        "value": 0.5
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
       }
     },
     {
-      "name": "Feather",
-      "layers": [
+      "layers" : [
         {
-          "glass": true,
-          "image-name": "vane-upper.svg",
-          "name": "vane-upper",
-          "fill": {
-            "linear-gradient": [
+          "fill" : {
+            "linear-gradient" : [
               "srgb:1.00000,0.76078,0.29412,1.00000",
               "srgb:1.00000,0.47843,0.18431,1.00000"
-            ],
-            "orientation": {
-              "start": {
-                "x": 0.5,
-                "y": 0
-              },
-              "stop": {
-                "x": 0.5,
-                "y": 1
-              }
-            }
-          }
+            ]
+          },
+          "glass" : true,
+          "image-name" : "vane-upper.svg",
+          "name" : "vane-upper"
         },
         {
-          "glass": true,
-          "image-name": "vane-lower.svg",
-          "name": "vane-lower",
-          "fill": {
-            "linear-gradient": [
+          "fill" : {
+            "linear-gradient" : [
               "srgb:1.00000,0.54118,0.23529,1.00000",
               "srgb:0.94902,0.26275,0.18431,1.00000"
-            ],
-            "orientation": {
-              "start": {
-                "x": 0.5,
-                "y": 0
-              },
-              "stop": {
-                "x": 0.5,
-                "y": 1
-              }
-            }
-          }
+            ]
+          },
+          "glass" : true,
+          "image-name" : "vane-lower.svg",
+          "name" : "vane-lower"
         }
       ],
-      "shadow": {
-        "kind": "layer-color",
-        "opacity": 0.5
+      "name" : "Feather",
+      "shadow" : {
+        "kind" : "layer-color",
+        "opacity" : 0.5
       },
-      "specular": true,
-      "translucency": {
-        "enabled": true,
-        "value": 0.42
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.42
       }
     },
     {
-      "name": "Axes",
-      "layers": [
+      "layers" : [
         {
-          "glass": true,
-          "image-name": "axes.svg",
-          "name": "axes",
-          "fill": {
-            "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+          "fill" : {
+            "solid" : "srgb:1.00000,1.00000,1.00000,1.00000"
           },
-          "opacity": 0.5
+          "glass" : true,
+          "image-name" : "axes.svg",
+          "name" : "axes",
+          "opacity" : 0.5
         }
       ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.3
+      "name" : "Axes",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.3
       },
-      "specular": true,
-      "translucency": {
-        "enabled": true,
-        "value": 0.4
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.4
       }
     }
   ],
-  "supported-platforms": {
-    "squares": [
+  "supported-platforms" : {
+    "squares" : [
       "macOS"
     ]
   }

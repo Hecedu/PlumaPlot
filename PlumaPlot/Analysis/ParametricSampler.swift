@@ -4,7 +4,6 @@
 //
 
 import CoreGraphics
-import Foundation
 
 /// A curve that moves through the plane as its input changes, such as a polar one with its angle.
 nonisolated protocol ParametricCurve: Equatable, Sendable {
@@ -36,8 +35,7 @@ nonisolated extension [CurveEnd] {
     var withoutClosedOnes: [CurveEnd] {
         filter { end in
             let others = filter {
-                hypot($0.point.x - end.point.x, $0.point.y - end.point.y)
-                    <= 1e-9 * Swift.max(1, hypot(end.point.x, end.point.y))
+                $0.point.distance(to: end.point) <= 1e-9 * Swift.max(1, end.point.distance(to: .zero))
             }
             return others.count == 1 || others.allSatisfy { !$0.isIncluded }
         }
@@ -47,7 +45,7 @@ nonisolated extension [CurveEnd] {
 /// Turns a parametric curve into the screen-space polylines that draw it.
 ///
 /// Splits the input until each piece is straight, looking closer only where the curve is in view.
-nonisolated struct ParametricSampler {
+nonisolated struct ParametricSampler: Equatable {
     let viewport: GraphViewport
     let size: CGSize
 
@@ -115,10 +113,9 @@ nonisolated struct ParametricSampler {
                 $0.point.distance(toLineFrom: start.point, to: end.point) <= Self.tolerance
             }
             // At a jump, all samples are at one end or the other.
-            let gaps = zip(samples, samples.dropFirst())
-                .map { hypot($1.point.x - $0.point.x, $1.point.y - $0.point.y) }
+            let gaps = zip(samples, samples.dropFirst()).map { $0.point.distance(to: $1.point) }
             if isStraight, gaps.max()! <= max(1, 0.75 * gaps.reduce(0, +)) {
-                append(from: start, to: end, state: &state)
+                state.lines.append(from: start, to: end, clippedTo: bounds)
                 return
             }
             // What is in between may go a little further than the samples.
@@ -133,88 +130,53 @@ nonisolated struct ParametricSampler {
         let isTooDense = state.sampleCount > Self.maximumSampleCount
         guard depth < Self.maximumDepth, !isTooDense else {
             guard start.point.isDefined, end.point.isDefined else { return }
-            let gap = hypot(end.point.x - start.point.x, end.point.y - start.point.y)
-            if gap <= 1 || isTooDense && depth == 0 { append(from: start, to: end, state: &state) }
+            if start.point.distance(to: end.point) <= 1 || isTooDense && depth == 0 {
+                state.lines.append(from: start, to: end, clippedTo: bounds)
+            }
             return
         }
         add(curve, from: start, to: between[1], depth: depth + 1, state: &state)
         add(curve, from: between[1], to: end, depth: depth + 1, state: &state)
-    }
-
-    /// Adds the part of a straight piece that is in view, continuing the last line if it can.
-    private func append(from start: Sample, to end: Sample, state: inout State) {
-        guard let parts = bounds.parts(ofLineFrom: start.point, to: end.point) else { return }
-        func sample(_ part: Double) -> Sample {
-            if part == 0 { return start }
-            if part == 1 { return end }
-            return Sample(
-                input: start.input + part * (end.input - start.input),
-                point: CGPoint(
-                    x: start.point.x + part * (end.point.x - start.point.x),
-                    y: start.point.y + part * (end.point.y - start.point.y)
-                )
-            )
-        }
-        let (first, last) = (sample(parts.lowerBound), sample(parts.upperBound))
-        if state.lines.last?.last == first {
-            state.lines[state.lines.count - 1].append(last)
-        } else {
-            state.lines.append([first, last])
-        }
     }
 }
 
 private nonisolated extension CGPoint {
     /// Points further away than this are as good as infinite, and too large to calculate with.
     var isDefined: Bool { abs(x) < 1e100 && abs(y) < 1e100 }
-
-    func distance(toLineFrom start: CGPoint, to end: CGPoint) -> Double {
-        let point = closestPoint(from: start, to: end)
-        return hypot(point.x - x, point.y - y)
-    }
 }
 
 nonisolated extension [CGPoint] {
     /// The parts of a polyline that are inside.
     func clipped(to rect: CGRect) -> [[CGPoint]] {
-        var lines: [[CGPoint]] = []
-        for (start, end) in zip(self, dropFirst()) {
-            guard let parts = rect.parts(ofLineFrom: start, to: end) else { continue }
-            func point(_ part: Double) -> CGPoint {
-                if part == 0 { return start }
-                if part == 1 { return end }
-                return CGPoint(
-                    x: start.x + part * (end.x - start.x), y: start.y + part * (end.y - start.y)
-                )
-            }
-            let (first, last) = (point(parts.lowerBound), point(parts.upperBound))
-            if lines.last?.last == first {
-                lines[lines.count - 1].append(last)
-            } else {
-                lines.append([first, last])
-            }
+        let samples = map { ParametricSampler.Sample(input: 0, point: $0) }
+        var lines: [[ParametricSampler.Sample]] = []
+        for (start, end) in zip(samples, samples.dropFirst()) {
+            lines.append(from: start, to: end, clippedTo: rect)
         }
-        return lines
+        return lines.map { $0.map(\.point) }
     }
 }
 
-private nonisolated extension CGRect {
-    /// Which part of a line is inside, from 0 at its start to 1 at its end.
-    func parts(ofLineFrom start: CGPoint, to end: CGPoint) -> ClosedRange<Double>? {
-        var (first, last) = (0.0, 1.0)
-        for (from, to, low, high) in [
-            (start.x, end.x, minX, maxX), (start.y, end.y, minY, maxY),
-        ] {
-            let change = to - from
-            guard change != 0 else {
-                if from < low || from > high { return nil }
-                continue
-            }
-            let ends = [(low - from) / change, (high - from) / change]
-            first = max(first, ends.min()!)
-            last = min(last, ends.max()!)
+private nonisolated extension [[ParametricSampler.Sample]] {
+    /// Adds the part of a straight piece that is inside, continuing the last line if it can.
+    mutating func append(
+        from start: ParametricSampler.Sample, to end: ParametricSampler.Sample, clippedTo rect: CGRect
+    ) {
+        let (from, to) = (start.point, end.point)
+        guard let part = (0...1).part(from: from.x, changingBy: to.x - from.x, within: rect.minX...rect.maxX)?
+            .part(from: from.y, changingBy: to.y - from.y, within: rect.minY...rect.maxY) else { return }
+        func sample(at part: Double) -> ParametricSampler.Sample {
+            part == 0 ? start : part == 1 ? end : ParametricSampler.Sample(
+                input: start.input + part * (end.input - start.input),
+                point: from.moved(towards: to, by: part)
+            )
         }
-        return first <= last ? first...last : nil
+        let (first, last) = (sample(at: part.lowerBound), sample(at: part.upperBound))
+        if self.last?.last == first {
+            self[count - 1].append(last)
+        } else {
+            append([first, last])
+        }
     }
 }
 
@@ -222,27 +184,21 @@ private nonisolated extension CGRect {
 final class ParametricCache {
     static let shared = ParametricCache()
 
-    private struct Entry {
-        let curve: any ParametricCurve
-        let viewport: GraphViewport
-        let size: CGSize
-        let lines: [[ParametricSampler.Sample]]
-    }
-
     private static let maximumCount = 20
-    private var entries: [Entry] = []
+    private var entries: [(
+        curve: any ParametricCurve, sampler: ParametricSampler, lines: [[ParametricSampler.Sample]]
+    )] = []
 
     func lines(
         for curve: any ParametricCurve, viewport: GraphViewport, size: CGSize
     ) -> [[ParametricSampler.Sample]] {
-        if let entry = entries.last(where: {
-            $0.viewport == viewport && $0.size == size && $0.curve.isSame(as: curve)
-        }) {
+        let sampler = ParametricSampler(viewport: viewport, size: size)
+        if let entry = entries.last(where: { $0.sampler == sampler && $0.curve.isSame(as: curve) }) {
             return entry.lines
         }
-        let lines = ParametricSampler(viewport: viewport, size: size).lines(for: curve)
+        let lines = sampler.lines(for: curve)
         if entries.count == Self.maximumCount { entries.removeFirst() }
-        entries.append(Entry(curve: curve, viewport: viewport, size: size, lines: lines))
+        entries.append((curve, sampler, lines))
         return lines
     }
 }

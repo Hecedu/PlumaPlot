@@ -33,6 +33,11 @@
   for powers, roots and absolute values that equal zero, such as `(x - y)^2 = 0`.
 - Curves too dense to make out are drawn roughly, to keep panning smooth.
 - Contours are kept (`ContourCache`), as drawing, tracing and notes all need them.
+- They are found on all cores (`ContourFinder`), and in the background (`ContourUpdater`), so panning
+  doesn't wait for them. Until there is a new one, the last contour moves along with the graph. What
+  comes into view at the edge can be a frame late.
+- Only the first contour of a function is waited for, which would flash otherwise. So is one that
+  tracing or a search needs before it is known.
 
 ## Inequalities
 
@@ -43,6 +48,8 @@
   cells on it up to the curve. Places where a side is undefined, as in `y > sqrt(x)` left of 0,
   aren't shaded.
 - The pieces of the edge are joined to long lines, or the dashes would start over at each one.
+- The pieces of the area are joined to larger shapes (`AreaJoiner`), in the background too. A dense
+  area has tens of thousands of them, which take several times as long to draw one by one.
 - Only one sign for now: `0 < x < 3` is an error. Inequalities aren't traced or searched.
 
 ## On the graph

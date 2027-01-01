@@ -10,26 +10,37 @@ import Foundation
 nonisolated struct SearchPoint: Equatable {
     var x: Double
     var y: Double
+    /// Only on the 3D graph.
+    var z: Double?
     var note: String?
 
-    var distanceToOrigin: Double { hypot(x, y) }
+    var distanceToOrigin: Double { hypot(hypot(x, y), z ?? 0) }
 
-    /// The coordinates as shown, but with the hyphen other apps expect as a minus sign.
-    func copyText(format: (Double) -> String) -> String {
-        "(\(format(x)), \(format(y)))".replacing("−", with: "-")
+    func distance(to other: SearchPoint) -> Double {
+        hypot(hypot(x - other.x, y - other.y), (z ?? 0) - (other.z ?? 0))
     }
+
+    /// The coordinates as shown.
+    func text(format: (Double) -> String) -> String {
+        "(\([x, y, z].compactMap { $0.map(format) }.joined(separator: ", ")))"
+    }
+
+    /// With the hyphen other apps expect as a minus sign.
+    func copyText(format: (Double) -> String) -> String { text(format: format).replacing("−", with: "-") }
 }
 
 /// The points a search found, and anything worth knowing about them.
 nonisolated struct SearchOutcome: Equatable {
     var points: [SearchPoint] = []
     var message: String?
+    /// Where two surfaces of the 3D graph meet.
+    var lines: [[SpacePoint]] = []
 
-    /// The first one, if several are equally close.
-    var pointClosestToOrigin: SearchPoint? {
+    /// That of the first point, if several are equally close.
+    var indexClosestToOrigin: Int? {
         guard let distance = points.map(\.distanceToOrigin).min() else { return nil }
         // Rounding errors shouldn't decide between two sides of a symmetric curve.
-        return points.first { $0.distanceToOrigin <= distance * (1 + 1e-9) }
+        return points.firstIndex { $0.distanceToOrigin <= distance * (1 + 1e-9) }
     }
 
     // MARK: Pages
@@ -48,10 +59,41 @@ nonisolated struct SearchOutcome: Equatable {
     /// The point that was at `old`, which may have moved slightly by being calculated again.
     func point(near old: SearchPoint?, within distance: Double) -> SearchPoint? {
         guard let old else { return nil }
-        func distanceToOld(_ point: SearchPoint) -> Double { hypot(point.x - old.x, point.y - old.y) }
-        return points
-            .filter { distanceToOld($0) <= distance }
-            .min { distanceToOld($0) < distanceToOld($1) }
+        return points.filter { $0.distance(to: old) <= distance }
+            .min { $0.distance(to: old) < $1.distance(to: old) }
+    }
+}
+
+nonisolated extension SearchPoint {
+    init(_ point: CGPoint, note: String? = nil) {
+        // Adding zero turns -0 into 0.
+        self.init(x: point.x + 0, y: point.y + 0, note: note)
+    }
+}
+
+/// The outcomes that searches on the 2D and the 3D graph have in common.
+nonisolated extension SearchOutcome {
+    static let undefined = SearchOutcome(message: "Undefined here")
+
+    /// - Parameter message: Says that nothing in view makes the equation true.
+    init(_ points: [SearchPoint], of solutions: EquationSolver.Solutions, ifNone message: String) {
+        self.init(points: points)
+        if points.isEmpty { self.message = solutions.isEmpty ? message : CurveAnalyzer.wholeRange }
+    }
+
+    static func intersections(at points: [SearchPoint]) -> Self {
+        Self(points: points, message: points.isEmpty ? CurveAnalyzer.noIntersection : nil)
+    }
+
+    /// The highest or lowest points in view, for a function that goes further than them elsewhere.
+    ///
+    /// - Parameter isAtEdge: Whether it does so at the edge of the view, rather than at a break.
+    static func extrema(
+        _ extremum: Extremum, at points: [SearchPoint], butGoing direction: String, isAtEdge: Bool
+    ) -> Self {
+        Self(points: points, message: points.isEmpty
+            ? "No \(extremum.rawValue) in view\(isAtEdge ? ". Goes \(direction) at the edge" : "")"
+            : "Goes \(direction) at \(isAtEdge ? "the edge of the view" : "a break")")
     }
 }
 
@@ -64,10 +106,11 @@ nonisolated struct CurveAnalyzer {
 
     private static let samplesPerPoint = 2.0
     private static let samplesPerRange = 100_000
-    private static let holeNote = "Not defined exactly here"
-    private static let rapidInRange = "The function oscillates too rapidly to search this range "
+    static let holeNote = "Not defined exactly here"
+    static let flatNote = "One point of a flat stretch"
+    static let rapidInRange = "The function oscillates too rapidly to search this range "
         + "reliably. Some extrema may be missing. Try a narrower range."
-    private static let rapidInView = "The function oscillates too rapidly to search this view "
+    static let rapidInView = "The function oscillates too rapidly to search this view "
         + "reliably. Some extrema may be missing. Try zooming in."
     private static let rapidCrossings = "These curves oscillate too rapidly to search this view "
         + "reliably. Some intersections may be missing. Try zooming in."
@@ -75,13 +118,15 @@ nonisolated struct CurveAnalyzer {
     static let sameCurves = "These curves are the same in view"
     static let partialOverlap = "These curves overlap for part of the view"
     static let noIntersection = "No intersection in view"
+    static let wholeRange = "This equation is true for a whole range"
 
     // MARK: Searches
 
     func value(of expression: MathExpression, at input: Double) -> SearchOutcome {
         let value = expression.value(at: input)
-        guard value.isFinite else { return SearchOutcome(message: "Undefined here") }
-        return SearchOutcome(points: [point(on: expression, input: input, value: value)])
+        guard value.isFinite else { return .undefined }
+        let point = CGPoint(input: input, value: value, along: expression.inputAxis)
+        return SearchOutcome(points: [SearchPoint(point)])
     }
 
     /// The highest peaks or lowest valleys in view. For a sideways curve, the ones furthest right
@@ -98,15 +143,14 @@ nonisolated struct CurveAnalyzer {
         guard samples.contains(where: { isInView($0.value, along: axis.other) }) else {
             return SearchOutcome(message: "This curve isn’t in view")
         }
-        let sign = extremum == .maximum ? 1.0 : -1.0
+        let sign = extremum.sign
         let visibleValues = visibleRange(along: axis.other)
         let hidden = hiddenPeaks(
             extremum, in: scanner, span: span,
             limit: sign > 0 ? visibleValues.upperBound : -visibleValues.lowerBound
         )
         if hidden.turnCount == 0, scanner.isConstant {
-            let value = formatted(samples[0].value)
-            return SearchOutcome(message: "Flat at \(axis == .horizontal ? "y" : "x") = \(value)")
+            return SearchOutcome(message: "Flat at \(axis.other.name) = \(formatted(samples[0].value))")
         }
 
         let candidates = scanner.peaks(extremum) + hidden.peaks
@@ -121,22 +165,12 @@ nonisolated struct CurveAnalyzer {
         // The curve may still go further, by leaving the view or at a jump.
         let furthest = samples.max { sign * $0.value < sign * $1.value }!
         let isFurther = best.map { sign * furthest.value > $0 + 1e-6 * span } ?? true
+        guard isFurther else { return SearchOutcome(points: points) }
         let isAtEdge = !isInView(furthest.value, along: axis.other)
             || min(furthest.input - range.lowerBound, range.upperBound - furthest.input)
                 < 1.5 * scanner.step
         let direction = direction(of: extremum, along: axis)
-
-        if points.isEmpty {
-            let name = extremum == .maximum ? "maximum" : "minimum"
-            let addition = isAtEdge ? ". Goes \(direction) at the edge" : ""
-            return SearchOutcome(message: "No \(name) in view\(addition)")
-        }
-        let message: String? = if isFurther {
-            isAtEdge ? "Goes \(direction) at the edge of the view" : "Goes \(direction) at a break"
-        } else {
-            nil
-        }
-        return SearchOutcome(points: points, message: message)
+        return .extrema(extremum, at: points, butGoing: direction, isAtEdge: isAtEdge)
     }
 
     /// The highest or lowest points between two inputs, whether they are in view or not. The ends
@@ -154,11 +188,10 @@ nonisolated struct CurveAnalyzer {
         guard let first = samples.first else {
             return SearchOutcome(message: "Undefined in this range")
         }
-        let sign = extremum == .maximum ? 1.0 : -1.0
+        let sign = extremum.sign
         let hidden = hiddenPeaks(extremum, in: scanner, span: span)
         if hidden.turnCount == 0, scanner.isConstant {
-            let value = formatted(first.value)
-            return SearchOutcome(message: "Flat at \(axis == .horizontal ? "y" : "x") = \(value)")
+            return SearchOutcome(message: "Flat at \(axis.other.name) = \(formatted(first.value))")
         }
 
         let candidates = scanner.peaks(extremum) + hidden.peaks
@@ -170,9 +203,8 @@ nonisolated struct CurveAnalyzer {
         let points = isFurther ? [] : highest(peaks, sign: sign, span: span, on: expression)
         if hidden.isRapid { return SearchOutcome(points: points, message: Self.rapidInRange) }
         if isFurther {
-            let name = extremum == .maximum ? "maximum" : "minimum"
             let direction = direction(of: extremum, along: axis)
-            return SearchOutcome(message: "No \(name) found. Goes \(direction) at a break")
+            return SearchOutcome(message: "No \(extremum.rawValue) found. Goes \(direction) at a break")
         }
         return SearchOutcome(points: points)
     }
@@ -186,7 +218,7 @@ nonisolated struct CurveAnalyzer {
     private func hiddenPeaks(
         _ extremum: Extremum, in scanner: FunctionScanner, span: Double, limit: Double = .infinity
     ) -> (peaks: [FunctionScanner.Peak], furthest: Double, turnCount: Int, isRapid: Bool) {
-        let sign = extremum == .maximum ? 1.0 : -1.0
+        let sign = extremum.sign
         let turns = scanner.hiddenTurns()
         func height(of turn: FunctionScanner.HiddenTurn) -> Double {
             sign * (sign > 0 ? turn.highest.value : turn.lowest.value)
@@ -227,16 +259,11 @@ nonisolated struct CurveAnalyzer {
             .map { peak in
                 // A steep curve's end can't be computed any closer to the axis than this.
                 let precision = (peak.isAtDomainEdge ? 1e-7 : 1e-12) * span
-                let value = abs(peak.value) < precision ? 0 : peak.value
-                var point = point(on: expression, input: peak.input, value: value)
-                point.note = if peak.isHole {
-                    Self.holeNote
-                } else if peak.isFlat {
-                    "One point of a flat stretch"
-                } else {
-                    nil
-                }
-                return point
+                let value = peak.value.zeroed(below: precision)
+                return SearchPoint(
+                    CGPoint(input: peak.input, value: value, along: expression.inputAxis),
+                    note: peak.isHole ? Self.holeNote : peak.isFlat ? Self.flatNote : nil
+                )
             }
     }
 
@@ -280,7 +307,7 @@ nonisolated struct CurveAnalyzer {
         for factor in [10.0, 1000] {
             let margin = visibleSpan(along: .vertical) * (factor - 1) / 2
             let scanner = FunctionScanner(
-                range: visible.lowerBound - margin...visible.upperBound + margin,
+                range: visible.expanded(by: margin),
                 sampleCount: 10 * sampleCount(along: .vertical),
                 span: visibleSpan(along: .horizontal),
                 function: expression.value(at:)
@@ -319,18 +346,18 @@ nonisolated struct CurveAnalyzer {
                 // Next to a hole, the value is as good as in it.
                 let value = curve.value(at: zero.input)
                 let nearby = curve.value(at: zero.input + 1e-6 * scanner.step)
-                var point = point(
-                    on: curve, input: zero.input,
-                    value: withoutNoise(value.isFinite ? value : nearby, along: curve.inputAxis.other)
+                let place = (value.isFinite ? value : nearby)
+                    .zeroed(below: 1e-12 * visibleSpan(along: curve.inputAxis.other))
+                return SearchPoint(
+                    CGPoint(input: zero.input, value: place, along: curve.inputAxis),
+                    note: zero.isHole ? Self.holeNote : nil
                 )
-                point.note = zero.isHole ? Self.holeNote : nil
-                return point
             }.filter(isInView)
             points += found
             visibleCounts.append(found.count)
         }
 
-        var isSame: Bool
+        let isSame: Bool
         if first.inputAxis == second.inputAxis {
             scan(
                 first, magnitude: { max(abs(first.value(at: $0)), abs(second.value(at: $0))) },
@@ -373,8 +400,7 @@ nonisolated struct CurveAnalyzer {
         if scanners.contains(where: { !$0.zeroStretches.isEmpty }) {
             return SearchOutcome(points: distinct, message: Self.partialOverlap)
         }
-        if distinct.isEmpty { return SearchOutcome(message: Self.noIntersection) }
-        return SearchOutcome(points: distinct)
+        return .intersections(at: distinct)
     }
 
     /// Whether a function oscillates too rapidly to find all of its zeros.
@@ -393,63 +419,43 @@ nonisolated struct CurveAnalyzer {
         let range = visibleRange(along: first.inputAxis)
         let count = sampleCount(along: first.inputAxis)
         return (0..<count).allSatisfy { index in
-            let fraction = (Double(index) + 0.3819) / Double(count)
-            let input = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
+            let input = range.value(at: (Double(index) + 0.3819) / Double(count))
             return first.value(at: input).isFinite == second.value(at: input).isFinite
         }
-    }
-
-    private func point(on expression: MathExpression, input: Double, value: Double) -> SearchPoint {
-        // Adding zero turns -0 into 0.
-        expression.inputAxis == .horizontal
-            ? SearchPoint(x: input + 0, y: value + 0)
-            : SearchPoint(x: value + 0, y: input + 0)
-    }
-
-    /// Rounding errors around zero would show up as odd, tiny numbers.
-    private func withoutNoise(_ value: Double, along axis: MathExpression.Axis) -> Double {
-        abs(value) < 1e-12 * visibleSpan(along: axis) ? 0 : value
     }
 
     func isInView(_ point: SearchPoint) -> Bool {
         isInView(point.x, along: .horizontal) && isInView(point.y, along: .vertical)
     }
 
-    private func length(along axis: MathExpression.Axis) -> Double {
-        axis == .horizontal ? size.width : size.height
-    }
-
     private func visibleSpan(along axis: MathExpression.Axis) -> Double {
-        length(along: axis) / viewport.scale
+        size.length(along: axis) / viewport.scale
     }
 
     private func visibleRange(along axis: MathExpression.Axis) -> ClosedRange<Double> {
-        let center = axis == .horizontal ? viewport.center.x : viewport.center.y
-        let radius = visibleSpan(along: axis) / 2
-        return center - radius...center + radius
+        viewport.visibleRange(along: axis, in: size)
     }
 
-    private func sampleCount(along axis: MathExpression.Axis) -> Int {
-        max(1, Int((length(along: axis) * Self.samplesPerPoint).rounded(.up)))
+    func sampleCount(along axis: MathExpression.Axis) -> Int {
+        max(1, Int((size.length(along: axis) * Self.samplesPerPoint).rounded(.up)))
     }
 
     /// Allows for half a screen point, so results on the very edge aren't lost to rounding.
     private func isInView(_ coordinate: Double, along axis: MathExpression.Axis) -> Bool {
-        let range = visibleRange(along: axis)
-        let margin = 0.5 / viewport.scale
-        return coordinate >= range.lowerBound - margin && coordinate <= range.upperBound + margin
+        visibleRange(along: axis).expanded(by: 0.5 / viewport.scale).contains(coordinate)
     }
 
     /// With as many decimals as the zoom level makes meaningful, and at least six.
-    func formatted(_ value: Double) -> String {
-        let decimals = max(6, Int(ceil(log10(viewport.scale))) + 4)
+    func formatted(_ value: Double) -> String { Self.formatted(value, scale: viewport.scale) }
+
+    /// - Parameter scale: Screen points per math unit.
+    static func formatted(_ value: Double, scale: Double) -> String {
+        let decimals = max(6, Int(ceil(log10(scale))) + 4)
         let size = abs(value)
         if size >= 1e12 || (size > 1e-12 && size < 0.5 * pow(10, -Double(decimals))) {
             return String(format: "%.6g", value).replacing("-", with: "−")
         }
-        var text = String(format: "%.\(decimals)f", size)
-        while text.hasSuffix("0") { text.removeLast() }
-        if text.hasSuffix(".") { text.removeLast() }
+        let text = String(size, maximumDecimals: decimals)
         return value < 0 && text != "0" ? "−" + text : text
     }
 }

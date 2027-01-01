@@ -3,17 +3,26 @@
 //  PlumaPlot
 //
 
-import Foundation
-
 /// Colors for the outside of a set, which repeat. The inside is always black.
 nonisolated struct FractalPalette: Identifiable, Equatable {
+    /// Stays the same when one's own is renamed. For those that come with the app, it is the name.
+    let id: String
     let name: String
     /// Evenly spaced, as 0xRRGGBB. After the last one comes the first again.
     let stops: [Int]
     /// All colors in between, as 0xRRGGBB.
     let colors: [UInt32]
 
-    var id: String { name }
+    /// Whether it is one's own, to change and delete.
+    var isCustom: Bool { !Self.all.contains { $0.id == id } }
+
+    /// How many colors one's own can have.
+    static let stopCounts = 2...8
+
+    /// Whether one's own can have these colors.
+    static func areValid(_ stops: [Int]) -> Bool {
+        stopCounts.contains(stops.count) && stops.allSatisfy((0...0xFFFFFF).contains)
+    }
 
     static let inside: UInt32 = 0
 
@@ -53,6 +62,11 @@ nonisolated struct FractalPalette: Identifiable, Equatable {
     ]
 
     private init(_ name: String, _ stops: [Int]) {
+        self.init(id: name, name: name, stops: stops)
+    }
+
+    init(id: String, name: String, stops: [Int]) {
+        self.id = id
         self.name = name
         self.stops = stops
         colors = (0..<2048).map { index in
@@ -66,12 +80,23 @@ nonisolated struct FractalPalette: Identifiable, Equatable {
         }
     }
 
-    /// Where in `colors` the one for an escape time is.
-    static func index(at time: Double) -> Int {
+    /// Where in `colors` the one for a point is. Those that settle elsewhere start with another color.
+    static func index(at escape: FractalEscape) -> Int {
         // Close to the set, times are longer and further apart. The root evens that out.
-        let cycles = ((time + 4).squareRoot() - 2) * 0.2
+        let cycles = ((escape.time + 4).squareRoot() - 2) * 0.2 + escape.turn
         return Int(cycles * 2048) & 2047
     }
 
-    static func == (one: Self, other: Self) -> Bool { one.name == other.name }
+    /// With one more at the end. As it is halfway to the first color, the others keep blending.
+    var stopsWithAnother: [Int] {
+        guard let first = stops.first, let last = stops.last else { return stops }
+        return stops + [[16, 8, 0].reduce(0) { color, shift in
+            color | (((first >> shift & 0xFF) + (last >> shift & 0xFF)) / 2) << shift
+        }]
+    }
+
+    /// The colors in between follow from the others.
+    static func == (one: Self, other: Self) -> Bool {
+        one.id == other.id && one.name == other.name && one.stops == other.stops
+    }
 }

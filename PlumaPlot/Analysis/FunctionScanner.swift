@@ -96,11 +96,11 @@ nonisolated struct FunctionScanner {
             if sample.value.isFinite {
                 if let previous, !previous.value.isFinite {
                     current.startsAtDomainEdge = true
-                    current.samples = [Self.domainEdge(of: function, from: sample, to: previous.input)]
+                    current.samples = [Self.domainEdge(of: function, from: sample, to: previous)]
                 }
                 current.samples.append(sample)
             } else if let previous, previous.value.isFinite {
-                current.samples.append(Self.domainEdge(of: function, from: previous, to: input))
+                current.samples.append(Self.domainEdge(of: function, from: previous, to: sample))
                 current.endsAtDomainEdge = true
                 runs.append(current)
                 current = Run()
@@ -115,19 +115,12 @@ nonisolated struct FunctionScanner {
 
     /// The last defined point on the way to an undefined one.
     private static func domainEdge(
-        of function: Function, from defined: Sample, to undefined: Double
+        of function: Function, from defined: Sample, to undefined: Sample
     ) -> Sample {
-        var (inside, outside) = (defined, undefined)
-        for _ in 0..<100 {
-            let middle = (inside.input + outside) / 2
-            let value = function(middle)
-            if value.isFinite {
-                inside = Sample(input: middle, value: value)
-            } else {
-                outside = middle
-            }
-        }
-        return inside
+        lastInside(from: defined, to: undefined, steps: 100, middle: {
+            let input = ($0.input + $1.input) / 2
+            return Sample(input: input, value: function(input))
+        }, isInside: { $0.value.isFinite })
     }
 
     /// Differences up to this size are rounding errors.
@@ -196,7 +189,7 @@ nonisolated struct FunctionScanner {
 
     /// Homes in on the peak of a hidden turn, or on its valley for `.minimum`.
     func peak(_ extremum: Extremum, of turn: HiddenTurn) -> Peak {
-        let sign = extremum == .maximum ? 1.0 : -1.0
+        let sign = extremum.sign
         let input = (extremum == .maximum ? turn.highest : turn.lowest).input
         var peak = refinePeak(
             of: height(sign: sign), in: input - step / 3...input + step / 3, candidates: [input]
@@ -222,7 +215,7 @@ nonisolated struct FunctionScanner {
     ///
     /// Includes points right next to a pole or jump, marked with `isAtBreak`.
     func peaks(_ extremum: Extremum) -> [Peak] {
-        let sign = extremum == .maximum ? 1.0 : -1.0
+        let sign = extremum.sign
         let height = height(sign: sign)
         var peaks: [Peak] = []
         for run in runs {
@@ -374,7 +367,7 @@ nonisolated struct FunctionScanner {
     ///
     /// Takes the value separately, since it can't be computed inside a hole.
     private func isContinuous(at input: Double, value: Double) -> Bool {
-        return [-1.0, 1.0].allSatisfy { side in
+        [-1.0, 1.0].allSatisfy { side in
             let near = function(input + side * max(step * 1e-6, 8 * input.ulp))
             guard near.isFinite else { return !near.isInfinite }
             // More than one, as some can be outside the domain, or at the same point of the next
@@ -391,8 +384,7 @@ nonisolated struct FunctionScanner {
     /// Numbers close to `input`, with ever more decimals. Reaches just past the range, because
     /// the computed edge of a domain falls slightly short of the real one.
     private func roundNumbers(near input: Double, in range: ClosedRange<Double>) -> [Double] {
-        let margin = 1e-12 * step
-        let range = range.lowerBound - margin...range.upperBound + margin
+        let range = range.expanded(by: 1e-12 * step)
         return (0...16).compactMap { roundNumber(near: input, in: range, precision: $0) }
     }
 
@@ -403,10 +395,7 @@ nonisolated struct FunctionScanner {
         let size = max(abs(input), range.upperBound - range.lowerBound)
         guard size > 0, size.isFinite else { return nil }
         let decimals = precision - Int(ceil(log10(size)))
-        let unit = pow(10, Double(abs(decimals)))
-        let candidate = decimals >= 0
-            ? (input * unit).rounded() / unit
-            : (input / unit).rounded() * unit
+        let candidate = input.rounded(toPowerOfTen: Double(-decimals))
         return range.contains(candidate) ? candidate : nil
     }
 
@@ -441,7 +430,8 @@ nonisolated struct FunctionScanner {
             }
         }
         // Between samples, the function may touch zero, or cross it and come back.
-        for (extremum, sign) in [(Extremum.maximum, 1.0), (.minimum, -1.0)] {
+        for extremum in [Extremum.maximum, .minimum] {
+            let sign = extremum.sign
             for peak in peaks(extremum) {
                 let height = sign * peak.value
                 let (start, end) = (peak.bracket.lowerBound, peak.bracket.upperBound)
@@ -497,6 +487,9 @@ nonisolated struct FunctionScanner {
     }
 }
 
-nonisolated enum Extremum {
+nonisolated enum Extremum: String {
     case minimum, maximum
+
+    /// Multiplying by it makes a minimum a maximum.
+    var sign: Double { self == .maximum ? 1 : -1 }
 }

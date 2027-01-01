@@ -4,14 +4,10 @@ import Testing
 @testable import PlumaPlot
 
 /// The default viewport shows x from about -6.7 to 6.7 and y from -5 to 5.
-struct CurveAnalyzerTests {
-    let size = CGSize(width: 800, height: 600)
-
+/// Slow, so it stays off the main thread, which the tests with windows need.
+@Suite(.serialized) nonisolated struct CurveAnalyzerTests {
     func analyzer(scale: Double = 60, center: CGPoint = .zero) -> CurveAnalyzer {
-        var viewport = GraphViewport()
-        viewport.zoom(by: scale / viewport.scale)
-        viewport.center(on: center)
-        return CurveAnalyzer(viewport: viewport, size: size)
+        CurveAnalyzer(viewport: GraphViewport(center: center, scale: scale), size: viewSize)
     }
 
     func maxima(_ text: String, scale: Double = 60, center: CGPoint = .zero) throws -> SearchOutcome {
@@ -112,7 +108,7 @@ struct CurveAnalyzerTests {
 
     @Test func aPeakOnAnUndefinedPointIsLabeled() throws {
         let outcome = try maxima("sin(x)/x")
-        try expect(maxima("sin(x)/x"), [(0, 1)])
+        expect(outcome, [(0, 1)])
         #expect(outcome.points.first?.note == "Not defined exactly here")
     }
 
@@ -129,7 +125,7 @@ struct CurveAnalyzerTests {
     @Test func flatStepsCount() throws {
         let stairs = "1/(floor(x)^3 sin(floor(x))^2)"
         let step = try maxima(stairs, center: CGPoint(x: 355, y: 23))
-        try expect(maxima(stairs, center: CGPoint(x: 355, y: 23)), [(355, 24.598181)])
+        expect(step, [(355, 24.598181)])
         #expect(step.points.first?.note == "One point of a flat stretch")
 
         #expect(try maxima("round(2sin(x))").points.map(\.y) == [2, 2])
@@ -405,7 +401,7 @@ struct CurveAnalyzerTests {
     }
 }
 
-private extension SearchOutcome {
+private nonisolated extension SearchOutcome {
     var xs: [Double] { points.map(\.x) }
     var ys: [Double] { points.map(\.y) }
 }

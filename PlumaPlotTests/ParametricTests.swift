@@ -5,26 +5,11 @@ import Testing
 
 /// At 60 points per unit, with (0, 0) at (400, 300).
 struct ParametricTests {
-    let size = CGSize(width: 800, height: 600)
-
-    func curve(_ text: String) throws -> ParametricFunction {
-        guard case .parametric(let curve) = try MathStatement(parsing: text) else {
-            throw MathExpression.ParseError(message: "Not a parametric curve")
-        }
-        return curve
-    }
+    func curve(_ text: String) throws -> ParametricFunction { try content(of: MathStatement(parsing: text)) }
 
     func points(_ text: String) throws -> [CGPoint] {
-        guard case .points(let list) = try MathStatement(parsing: text) else {
-            throw MathExpression.ParseError(message: "Not a point")
-        }
+        let list: PointList = try content(of: MathStatement(parsing: text))
         return list.points
-    }
-
-    func function(_ text: String) -> PlottedFunction {
-        var function = PlottedFunction(colorIndex: 0)
-        function.text = text
-        return function
     }
 
     // MARK: Parsing
@@ -50,29 +35,6 @@ struct ParametricTests {
         #expect(try points(text) == expected)
     }
 
-    @Test(arguments: ["(x+1)^2", "(x+1) for x < 1, (x-1)", "(x)(x+1)"])
-    func otherParenthesesAreFunctions(text: String) throws {
-        guard case .function = try MathStatement(parsing: text) else {
-            Issue.record("\(text) isn’t a function")
-            return
-        }
-    }
-
-    @Test(arguments: [
-        ("(1, 2, 3)", "Points have two coordinates, like (2, 3)"),
-        ("(1, 2", "Missing “)”"), ("(1,", "This function is incomplete"),
-        ("(1, 2) + 1", "Unexpected “+”"), ("(1/0, 2)", "A coordinate is undefined"),
-        ("(x, y)", "Use one variable, not x and y"), ("c(t) = (s, 1)", "Unknown variable “s”"),
-        ("(t, 1), (t, 2)", "Write each curve on its own line"),
-        ("(1, 2) for 1 < 2", "Only functions can have conditions"),
-        ("(t, 1) for t", "Write conditions like x < 3"),
-    ])
-    func mistakesAreExplained(text: String, message: String) {
-        #expect(throws: MathExpression.ParseError(message: message)) {
-            try MathStatement(parsing: text)
-        }
-    }
-
     // MARK: Inputs
 
     @Test(arguments: [
@@ -96,15 +58,9 @@ struct ParametricTests {
         ("(floor(t), t) for 0 <= t < 3", 3, 3),
     ])
     func curvesAreComplete(text: String, length: Double, count: Int) throws {
-        let lines = ParametricSampler(viewport: GraphViewport(), size: size)
-            .lines(for: try curve(text))
+        let lines = ParametricSampler(viewport: GraphViewport(), size: viewSize).lines(for: try curve(text))
         #expect(lines.count == count)
-        var total = 0.0
-        for line in lines {
-            for (start, end) in zip(line, line.dropFirst()) {
-                total += hypot(end.point.x - start.point.x, end.point.y - start.point.y)
-            }
-        }
+        let total = lines.map { $0.map(\.point).pathLength }.reduce(0, +)
         #expect(abs(total / 60 - length) < 0.01)
     }
 
@@ -119,22 +75,10 @@ struct ParametricTests {
         let open = try curve("(cos(t), sin(t)) for 0 < t < 2pi").endPoints
         #expect(!open.isEmpty && open.allSatisfy { !$0.isIncluded })
         #expect(try curve("(cos(t), sin(t))").endPoints.isEmpty)
-        guard case .polar(let circle) = try MathStatement(parsing: "r = 2 for 0 <= θ < 2pi") else {
-            Issue.record("Not polar")
-            return
-        }
-        #expect(circle.endPoints.isEmpty)
+        #expect(try polar("r = 2 for 0 <= θ < 2pi").endPoints.isEmpty)
     }
 
     // MARK: Tracing
-
-    func trace(_ text: String, from start: CGPoint, to end: CGPoint) -> CurveTracer.TracedPoint? {
-        let function = function(text)
-        let tracer = CurveTracer(viewport: GraphViewport(), size: size)
-        guard var trace = tracer.grab(at: start, in: [function]) else { return nil }
-        trace.pointer = end
-        return tracer.point(for: trace, in: [function])
-    }
 
     @Test func pointFollowsThePointer() throws {
         let traced = try #require(trace(
@@ -158,27 +102,12 @@ struct ParametricTests {
     // MARK: Search
 
     @Test func valueIsAtAnInput() throws {
-        let functions = ["(2, 3)", "(t, t^2)", "x"].map(function)
-        var search = GraphSearch(kind: .value)
-        search.inputText = "3"
+        let functions = functions("(2, 3)", "(t, t^2)", "x")
         // Points can't be searched, so the curve is the first one.
-        #expect(search.selection(in: functions).first?.inputName == "t")
-        #expect(search.outcome(in: functions, viewport: GraphViewport(), size: size).points
-            == [SearchPoint(x: 3, y: 9)])
+        #expect(GraphSearch(kind: .value).selection(in: functions).first?.inputNames == ["t"])
+        #expect(outcome(.value, functions, input: "3").points == [SearchPoint(x: 3, y: 9)])
         for kind in [GraphSearch.Kind.maximum, .yIntercept, .intersection] {
-            search.kind = kind
-            #expect(search.outcome(in: functions, viewport: GraphViewport(), size: size)
-                == .onlyValue)
+            #expect(outcome(kind, functions, input: "3") == .onlyValue)
         }
-    }
-
-    // MARK: Typesetting
-
-    @Test(arguments: ["(2, 3)", "A = (1/2, 3), (4, 5)", "c(t) = (cos(t), t^2/2) for 0 < t < 1"])
-    func inkStaysInBox(text: String) throws {
-        let box = MathTypesetter.box(for: try MathStatement(parsing: text), fontSize: 100)
-        let ink = box.path.boundingBoxOfPath
-        #expect(ink.minX > -15 && ink.maxX < box.width + 1)
-        #expect(ink.maxY < box.ascent + 1 && ink.minY > -box.descent - 1)
     }
 }

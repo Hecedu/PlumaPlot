@@ -17,6 +17,8 @@ nonisolated enum MathStatement: Sendable {
     /// An equation in both x and y.
     case relation(MathRelation)
     case inequality(MathInequality)
+    /// Anything on the 3D graph but a slider.
+    case space(SpaceStatement)
 
     /// `y = x^2` and `f(t) = t^2` define a function, and so does `x^2`. Anything else with an
     /// equals sign is an equation, such as `x^2 = 9`, `x = cos(x)` or
@@ -24,115 +26,171 @@ nonisolated enum MathStatement: Sendable {
     /// Functions can have conditions, as in `x^2 for x < 3`, which have signs of their own.
     /// Two coordinates are a point, as in `(2, 3)`, or a curve if they have a variable.
     ///
-    /// - Parameter parameters: The values of letters that have a slider, which is `a = 2`.
+    /// The 3D graph has the same rules with one more coordinate.
+    ///
+    /// - Parameter sliderValues: The values of letters that have a slider, which is `a = 2`.
     init(
-        parsing text: String, parameters: [String: Double] = [:]
+        parsing text: String, sliderValues: [String: Double] = [:], for dimensions: GraphDimensions = .two
     ) throws(MathExpression.ParseError) {
-        let text = text.replacing(/theta/.ignoresCase(), with: "θ")
-        guard text.utf8.count <= MathExpression.maximumLength else {
-            throw .init(message: "This function is too long")
-        }
-        let conditions = firstCondition(in: text)
-        guard let equals = text[..<(conditions ?? text.endIndex)]
+        let text = dimensions.vocabulary.withTypedLetters(text)
+        guard text.utf8.count <= MathExpression.maximumLength else { throw .tooLong }
+        let vocabulary = dimensions.vocabulary
+        let conditionStart = conditionStart(in: text)
+        guard let signIndex = text[..<(conditionStart ?? text.endIndex)]
             .firstIndex(where: { "=<>≤≥".contains($0) })
         else {
-            let body = try tokenize(text[...], parameters)
-            self = startsWithPair(body)
-                ? try Self(pairs: body, definedBy: nil)
-                : .function(try MathExpression(body: body, definedBy: nil))
+            let body = try tokenize(text[...], sliderValues, vocabulary)
+            if startsWithTuple(body) {
+                self = try Self(tuples: body, signature: nil, for: dimensions)
+            } else {
+                self = dimensions == .two
+                    ? .function(try MathExpression(body: body, signature: nil))
+                    : .space(.function(try SpaceFunction(body: body, signature: nil)))
+            }
             return
         }
-        let left = text[..<equals]
-        if text[equals] != "=" {
-            guard conditions == nil else { throw .onlyFunctionsHaveConditions }
-            self = .inequality(try MathInequality(
-                left: left, signAndRight: text[equals...], parameters: parameters
-            ))
+        let left = text[..<signIndex]
+        if text[signIndex] != "=" {
+            guard conditionStart == nil else { throw .onlyFunctionsHaveConditions }
+            let (sign, right) = try MathSign.split(text[signIndex...])
+            let leftTokens = try tokenize(left, sliderValues, vocabulary)
+            let rightTokens = try tokenize(right, sliderValues, vocabulary)
+            self = dimensions == .two
+                ? .inequality(try MathInequality(left: leftTokens, sign: sign, right: rightTokens))
+                : .space(.inequality(try SpaceInequality(left: leftTokens, sign: sign, right: rightTokens)))
             return
         }
 
         // `(x, y) = (cos(t), sin(t))` names the axes, not the curve.
-        let namesAxes = left.filter { !$0.isWhitespace }.lowercased() == "(x,y)"
-        let definition = namesAxes ? nil : try definition(from: left, parameters)
+        let axes = dimensions == .two ? "(x,y)" : "(x,y,z)"
+        let namesAxes = left.filter { !$0.isWhitespace }.lowercased() == axes
+        let signature = namesAxes ? nil : try FunctionSignature(reading: left, sliderValues, for: dimensions)
         // In `f(a) = a^2`, a is not the one with the slider.
-        var parameters = parameters
-        for name in [definition?.name, definition?.parameter] {
-            if let name { parameters[name] = nil }
+        var sliderValues = sliderValues
+        if let signature {
+            for name in [signature.name] + signature.parameters { sliderValues[name] = nil }
         }
-        let right = try tokenize(text[text.index(after: equals)...], parameters)
-        if startsWithPair(right) {
-            self = try Self(pairs: right, definedBy: definition)
+        let right = try tokenize(text[text.index(after: signIndex)...], sliderValues, vocabulary)
+        if startsWithTuple(right) {
+            self = try Self(tuples: right, signature: signature, for: dimensions)
             return
         }
-        if let definition, let slider = try SliderDefinition(body: right, definedBy: definition) {
-            self = .slider(slider)
-            return
+        if let signature {
+            if let slider = try SliderDefinition(body: right, signature: signature, vocabulary) {
+                self = .slider(slider)
+                return
+            }
+            if dimensions == .three {
+                if let function = try SpaceStatement(body: right, signature: signature) {
+                    self = .space(function)
+                    return
+                }
+            } else if conditionStart != nil || !signature.isCircular(with: right) {
+                self = signature.isPolar(with: right)
+                    ? .polar(try PolarFunction(body: right, signature: signature))
+                    : .function(try MathExpression(body: right, signature: signature))
+                return
+            }
         }
-        if let definition, conditions != nil || !definition.isCircular(with: right) {
-            self = definition.isPolar(with: right)
-                ? .polar(try PolarFunction(body: right, definedBy: definition))
-                : .function(try MathExpression(body: right, definedBy: definition))
+        guard conditionStart == nil else { throw .onlyFunctionsHaveConditions }
+        let leftTokens = try tokenize(left, sliderValues, vocabulary)
+        if dimensions == .three {
+            self = .space(.equation(try SpaceEquation(left: leftTokens, right: right)))
         } else {
-            guard conditions == nil else { throw .onlyFunctionsHaveConditions }
-            let left = try tokenize(left, parameters)
-            self = isInXAndY(distinctVariables(in: left + right))
-                ? .relation(try MathRelation(left: left, right: right))
-                : .equation(try MathEquation(left: left, right: right))
+            self = isInXAndY(distinctVariables(in: leftTokens + right))
+                ? .relation(try MathRelation(left: leftTokens, right: right))
+                : .equation(try MathEquation(left: leftTokens, right: right))
         }
     }
 
+    /// Points, or a curve or surface if they have variables.
     private init(
-        pairs body: [Token], definedBy definition: Definition?
+        tuples body: [Token], signature: FunctionSignature?, for dimensions: GraphDimensions
     ) throws(MathExpression.ParseError) {
-        var parser = Parser(tokens: body)
-        let (pairs, condition) = try parser.parsePairs()
-        guard let input = try inputVariable(of: body, definedBy: definition) else {
+        let (tuples, condition) = try Parser.tuples(body, for: dimensions)
+        let inputs = try inputNames(of: body, signature: signature, for: dimensions)
+        let formula = TupleFormula(
+            name: signature?.name, parameter: signature?.parameterText, tuples: tuples, condition: condition
+        )
+        guard let input = inputs.first else {
             guard condition == nil else { throw .onlyFunctionsHaveConditions }
-            self = .points(try PointList(pairs: pairs, name: definition?.name))
+            self = dimensions == .two
+                ? .points(try PointList(formula)) : .space(.points(try SpacePointList(formula)))
             return
         }
-        guard pairs.count == 1 else { throw .init(message: "Write each curve on its own line") }
-        self = .parametric(ParametricFunction(
-            pair: pairs[0], condition: condition, input: input, definedBy: definition
-        ))
+        guard tuples.count == 1 else { throw .init(message: "Write each curve on its own line") }
+        self = dimensions == .two
+            ? .parametric(ParametricFunction(formula, input: input))
+            : .space(try SpaceStatement(formula, inputs: inputs))
     }
 
     /// The letters that need a slider before something can be read, such as a and b in `ax + b`.
     /// Nothing if that isn't all that is wrong with it.
-    static func missingParameters(in text: String, parameters: [String: Double]) -> [String] {
-        let text = text.replacing(/theta/.ignoresCase(), with: "θ")
+    static func missingSliders(
+        in text: String, sliderValues: [String: Double], for dimensions: GraphDimensions
+    ) -> [String] {
+        let text = dimensions.vocabulary.withTypedLetters(text)
         guard text.utf8.count <= MathExpression.maximumLength else { return [] }
-        var body = text[...], input: String?
-        if let equals = text.firstIndex(of: "="),
-           let definition = try? definition(from: text[..<equals], parameters) {
+        let vocabulary = dimensions.vocabulary
+        var body = text[...], parameters: Set<String> = []
+        if let equals = text.firstIndex(of: "="), let signature = try? FunctionSignature(
+            reading: text[..<equals], sliderValues, for: dimensions
+        ) {
             body = text[text.index(after: equals)...]
-            input = definition.parameter
+            parameters = Set(signature.parameters)
         }
         let words = body.matches(of: /\p{L}+/).map(\.output)
-            .filter { !conditionWords.union(elseWords).contains($0.lowercased()) }
-            .map { distinctVariables(in: splitNames(in: $0, parameters)) }
+            .filter { !vocabulary.keywords.contains($0.lowercased()) }
+            .map { distinctVariables(in: vocabulary.tokens(in: $0, sliderValues)) }
         let compact = body.filter { !$0.isWhitespace }
-        // Points don't need another variable, as in `(a, b)`.
-        let isPair = compact.hasPrefix("(") && compact.contains(",")
-        let letters = Set(words.joined().map { $0.lowercased() })
-        guard let inputs = input.map({ [$0] }) ?? [["x", "y"], ["θ"], ["t"]].first(where: {
-            !letters.isDisjoint(with: $0)
-        }) ?? (isPair ? [] : nil) else { return [] }
+
+        // Those it depends on, and those that make `a(x)` a function rather than a product.
+        var inputs = parameters, arguments = parameters
+        let isInSpace = dimensions == .three
+        if parameters.isEmpty {
+            let isTuple = compact.hasPrefix("(") && compact.contains(",")
+            let choices: [Set<String>] = !isInSpace ? [["x", "y"], ["θ"], ["t"]]
+                : isTuple ? [["u", "v"], ["t"]] : [vocabulary.coordinates]
+            let letters = Set(words.joined())
+            for choice in choices where inputs.isEmpty {
+                // The capitals of u, v and t are other letters in space.
+                inputs = letters.filter { choice.contains(isInSpace && isTuple ? $0 : $0.lowercased()) }
+                // On the 2D graph, `a(X)` is a product.
+                arguments = isInSpace || inputs.isEmpty ? inputs : choice
+            }
+            // Points don't need another variable, as in `(a, b)`.
+            guard isTuple || !inputs.isEmpty else { return [] }
+        }
 
         var missing: [String] = []
         for word in words {
-            let others = word.filter { !inputs.contains(input == nil ? $0.lowercased() : $0) }
+            let others = word.filter { !inputs.contains($0) }
             // More than one in a word is more likely a misspelled name, such as `sn(x)`.
             guard others.count <= 1 else { return [] }
             guard let name = others.first, !missing.contains(name) else { continue }
-            // `f(x)` means a function.
-            guard SliderDefinition.canBeNamed(name),
-                  !inputs.contains(where: { compact.contains("\(name)(\($0))") })
-            else { return [] }
+            guard vocabulary.canNameSlider(name), !arguments.contains(where: { argument in
+                compact.contains("\(name)(\(argument))")
+                    || isInSpace && compact.contains("\(name)(\(argument),")
+            }) else { return [] }
             missing.append(name)
         }
-        let trial = parameters.merging(missing.map { ($0, 1) }) { value, _ in value }
-        return (try? MathStatement(parsing: text, parameters: trial)) == nil ? [] : missing
+        let trial = sliderValues.merging(missing.map { ($0, 1) }) { value, _ in value }
+        let statement = try? MathStatement(parsing: text, sliderValues: trial, for: dimensions)
+        return statement == nil ? [] : missing
+    }
+
+    /// Whether it is typeset in more than one line.
+    var hasSeveralPieces: Bool {
+        let body: MathSyntax? = switch self {
+        case .function(let expression): expression.formula.body
+        case .polar(let polar): polar.formula.body
+        case .space(.function(let function)): function.formula.body
+        case .space(.cylindrical(let function)): function.formula.body
+        case .space(.spherical(let function)): function.formula.body
+        default: nil
+        }
+        guard case .pieces(let pieces) = body else { return false }
+        return pieces.count > 1
     }
 
     /// The curve, if this is one that follows a parameter.
@@ -159,6 +217,7 @@ nonisolated struct MathExpression: Sendable {
         case horizontal, vertical
 
         var other: Self { self == .horizontal ? .vertical : .horizontal }
+        var name: String { self == .horizontal ? "x" : "y" }
     }
 
     /// The axis the function's input runs along.
@@ -170,28 +229,24 @@ nonisolated struct MathExpression: Sendable {
     /// Where the parts of a piecewise function start and end.
     let ends: [PieceEnd]
 
-    private let function: Function
+    private var function: Function
 
-    init(parsing text: String, parameters: [String: Double] = [:]) throws(ParseError) {
+    init(parsing text: String, sliderValues: [String: Double] = [:]) throws(ParseError) {
         guard case .function(let expression) = try MathStatement(
-            parsing: text, parameters: parameters
+            parsing: text, sliderValues: sliderValues
         ) else {
             throw ParseError(message: "This isn’t a function")
         }
         self = expression
     }
 
-    fileprivate init(body: [Token], definedBy definition: Definition?) throws(ParseError) {
-        let input = try inputVariable(of: body, definedBy: definition)
-        var parser = Parser(tokens: body)
-        let syntax = try parser.parseFunction()
+    fileprivate init(body: [Token], signature: FunctionSignature?) throws(ParseError) {
+        let input = try inputNames(of: body, signature: signature, for: .two).first
+        let syntax = try Parser.function(body)
         function = compile(syntax)
         ends = pieceEnds(in: syntax)
-        formula = if let definition {
-            MathFormula(name: definition.name, parameter: definition.parameter, body: syntax)
-        } else {
-            MathFormula(name: "f", parameter: input ?? "x", body: syntax)
-        }
+        formula = signature?.formula(of: syntax)
+            ?? MathFormula(name: "f", parameter: input ?? "x", body: syntax)
 
         // The input runs across, except in `x = ` anything and in `f(y)`.
         let isSideways = formula.name.lowercased() == "x" || formula.parameter?.lowercased() == "y"
@@ -202,8 +257,7 @@ nonisolated struct MathExpression: Sendable {
     init(lineAt position: Double, on axis: Axis) {
         inputAxis = axis.other
         formula = MathFormula(
-            name: axis == .horizontal ? "x" : "y", parameter: nil,
-            body: .number(position, text: String(position))
+            name: axis.name, parameter: nil, body: .number(position, text: String(position))
         )
         ends = []
         function = { _, _ in position }
@@ -211,9 +265,7 @@ nonisolated struct MathExpression: Sendable {
 
     /// A best-fit line. Its formula has rounded numbers, which its values don't.
     init(_ line: LineFit) throws(ParseError) {
-        formula = try MathExpression(parsing: line.text).formula
-        inputAxis = .horizontal
-        ends = []
+        self = try MathExpression(parsing: line.text)
         function = { x, _ in line.slope * x + line.intercept }
     }
 
@@ -224,10 +276,10 @@ nonisolated struct MathExpression: Sendable {
 
     /// The value of text without a variable, such as `pi/2`.
     static func constant(
-        parsing text: String, parameters: [String: Double] = [:]
+        parsing text: String, sliderValues: [String: Double] = [:]
     ) throws(ParseError) -> Double {
         // The parser's own messages are about functions.
-        guard let expression = try? MathExpression(parsing: text, parameters: parameters),
+        guard let expression = try? MathExpression(parsing: text, sliderValues: sliderValues),
               !text.contains("="), !expression.formula.body.hasVariable else {
             throw .notANumber
         }
@@ -237,10 +289,17 @@ nonisolated struct MathExpression: Sendable {
     struct ParseError: Error, Equatable {
         let message: String
 
+        static let tooLong = ParseError(message: "This function is too long")
         static let notANumber = ParseError(message: "Enter a number, like 2 or pi/2")
-        fileprivate static let onlyFunctionsHaveConditions = ParseError(
-            message: "Only functions can have conditions"
-        )
+        static let onlyFunctionsHaveConditions = ParseError(message: "Only functions can have conditions")
+
+        static func usesItself(_ name: String) -> ParseError {
+            ParseError(message: "“\(name)” can’t be defined using itself")
+        }
+
+        static func uses(_ variables: [String], insteadOf allowed: String) -> ParseError {
+            ParseError(message: "Use \(allowed), not \(variables.formatted(.list(type: .and)))")
+        }
     }
 }
 
@@ -264,21 +323,18 @@ nonisolated struct PolarFunction: ParametricCurve {
     /// Where the parts of a piecewise function start and end.
     let ends: [PieceEnd]
 
-    static let maximumTurnCount = 20
+    private static let maximumTurnCount = 20
+    static let largestAngle = Double(2 * maximumTurnCount) * .pi
 
     private let function: MathExpression.Function
 
-    fileprivate init(
-        body: [Token], definedBy definition: Definition
-    ) throws(MathExpression.ParseError) {
-        var parser = Parser(tokens: body)
-        let syntax = try parser.parseFunction()
-        formula = MathFormula(name: definition.name, parameter: definition.parameter, body: syntax)
+    fileprivate init(body: [Token], signature: FunctionSignature) throws(MathExpression.ParseError) {
+        let syntax = try Parser.function(body)
+        formula = signature.formula(of: syntax)
         let function = compile(syntax)
         self.function = function
-        let limit = Double(2 * Self.maximumTurnCount) * .pi
-        let start = (boundaries(in: syntax).min() ?? 0).clamped(to: -limit...0)
-        let angles = start...Double(Self.halfTurnCount { function($0, 0) }) * .pi
+        let start = (boundaries(in: syntax).min() ?? 0).clamped(to: -Self.largestAngle...0)
+        let angles = start...Double(Self.halfTurnCount(of: [{ function($0, 0) }])) * .pi
         inputs = angles
         ends = pieceEnds(in: syntax).filter { angles.contains($0.input) }
     }
@@ -305,13 +361,17 @@ nonisolated struct PolarFunction: ParametricCurve {
 
     /// How many half turns it takes until the curve repeats. After an odd number the angle points
     /// the other way, so the distance has to be the opposite.
-    private static func halfTurnCount(of radius: (Double) -> Double) -> Int {
+    ///
+    /// - Parameter radii: The distance at each angle, and others that have to repeat too.
+    static func halfTurnCount(of radii: [(Double) -> Double]) -> Int {
         let maximum = 2 * maximumTurnCount
         return (1..<maximum).first { count in
-            repeats(
-                radius, after: Double(count) * .pi, in: 0...Double(maximum) * .pi,
-                isOpposite: !count.isMultiple(of: 2)
-            )
+            radii.allSatisfy { radius in
+                repeats(
+                    radius, after: Double(count) * .pi, in: 0...largestAngle,
+                    isOpposite: !count.isMultiple(of: 2)
+                )
+            }
         } ?? maximum
     }
 
@@ -321,14 +381,13 @@ nonisolated struct PolarFunction: ParametricCurve {
 }
 
 /// Whether a function has the same values again after a while, or else the opposite ones.
-private nonisolated func repeats(
+nonisolated func repeats(
     _ function: (Double) -> Double, after period: Double, in range: ClosedRange<Double>,
     isOpposite: Bool = false
 ) -> Bool {
     (0..<200).allSatisfy { index in
         // Irregular enough to stay clear of poles.
-        let part = (Double(index) + 0.3819) / 200
-        let input = range.lowerBound + part * (range.upperBound - range.lowerBound)
+        let input = range.value(at: (Double(index) + 0.3819) / 200)
         let value = function(input), other = function(input + period)
         guard value.isFinite, other.isFinite else { return value.isFinite == other.isFinite }
         let expected = isOpposite ? -value : value
@@ -338,11 +397,7 @@ private nonisolated func repeats(
 
 /// A curve with a function for each coordinate, such as `(cos(t), sin(t))`.
 nonisolated struct ParametricFunction: ParametricCurve {
-    let name: String?
-    let parameter: String?
-    let pair: MathPair
-    let condition: MathCondition?
-
+    let formula: TupleFormula
     let inputName: String
 
     /// Goes around once if the curve repeats, and otherwise from −100 to 100. A condition can make
@@ -350,34 +405,30 @@ nonisolated struct ParametricFunction: ParametricCurve {
     let inputs: ClosedRange<Double>
     let endPoints: [CurveEnd]
 
-    private static let limit = 100.0
+    static let limit = 100.0
     private static let maximumPeriod = 40
 
     private let xFunction: MathExpression.Function
     private let yFunction: MathExpression.Function
 
-    fileprivate init(
-        pair: MathPair, condition: MathCondition?, input: String, definedBy definition: Definition?
-    ) {
-        name = definition?.name
-        parameter = definition?.parameter
-        self.pair = pair
-        self.condition = condition
+    fileprivate init(_ formula: TupleFormula, input: String) {
+        self.formula = formula
         inputName = input
+        let coordinates = formula.tuples[0], condition = formula.condition
 
         // Undefined where the condition isn't true.
         func limited(_ syntax: MathSyntax) -> MathSyntax {
             condition == nil ? syntax : .pieces([MathPiece(value: syntax, condition: condition)])
         }
-        let x = compile(limited(pair.x)), y = compile(limited(pair.y))
+        let x = compile(limited(coordinates[0])), y = compile(limited(coordinates[1]))
         xFunction = x
         yFunction = y
         inputs = condition.map(Self.inputs(for:))
-            ?? Self.period(of: { x($0, 0) }, { y($0, 0) }).map { 0...$0 }
+            ?? Self.period(of: [{ x($0, 0) }, { y($0, 0) }]).map { 0...$0 }
             ?? -Self.limit...Self.limit
 
-        let freeY = compile(pair.y)
-        endPoints = pieceEnds(in: limited(pair.x)).compactMap { end in
+        let freeY = compile(coordinates[1])
+        endPoints = pieceEnds(in: limited(coordinates[0])).compactMap { end in
             let y = freeY(end.input, 0)
             guard y.isFinite else { return nil }
             return CurveEnd(point: CGPoint(x: end.value, y: y), isIncluded: end.isIncluded)
@@ -389,13 +440,10 @@ nonisolated struct ParametricFunction: ParametricCurve {
     }
 
     /// The shortest of the usual periods: whole numbers, and multiples of π.
-    private static func period(
-        of x: (Double) -> Double, _ y: (Double) -> Double
-    ) -> Double? {
+    static func period(of coordinates: [(Double) -> Double]) -> Double? {
         let numbers = (1...maximumPeriod).map(Double.init)
         return (numbers + numbers.map { $0 * .pi }).sorted().first { period in
-            repeats(x, after: period, in: -limit...limit)
-                && repeats(y, after: period, in: -limit...limit)
+            coordinates.allSatisfy { repeats($0, after: period, in: -limit...limit) }
         }
     }
 
@@ -413,23 +461,19 @@ nonisolated struct ParametricFunction: ParametricCurve {
     }
 
     static func == (first: ParametricFunction, second: ParametricFunction) -> Bool {
-        first.pair == second.pair && first.condition == second.condition
+        first.formula.tuples == second.formula.tuples && first.formula.condition == second.formula.condition
     }
 }
 
 /// One or more points, such as `(2, 3)`.
 nonisolated struct PointList: Sendable {
-    let name: String?
-    let pairs: [MathPair]
+    let formula: TupleFormula
     let points: [CGPoint]
 
-    fileprivate init(pairs: [MathPair], name: String?) throws(MathExpression.ParseError) {
-        self.name = name
-        self.pairs = pairs
-        points = pairs.map { CGPoint(x: compile($0.x)(0, 0), y: compile($0.y)(0, 0)) }
-        guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
-            throw .init(message: "A coordinate is undefined")
-        }
+    fileprivate init(_ formula: TupleFormula) throws(MathExpression.ParseError) {
+        self.formula = formula
+        points = formula.tuples.map { CGPoint(x: compile($0[0])(0, 0), y: compile($0[1])(0, 0)) }
+        guard points.allSatisfy(\.isFinite) else { throw .init(message: "A coordinate is undefined") }
     }
 }
 
@@ -443,30 +487,24 @@ nonisolated struct SliderDefinition: Sendable, Equatable {
     /// From the condition, or else wide enough for the value.
     let range: ClosedRange<Double>
 
-    /// Not letters that already mean a coordinate.
-    static func canBeNamed(_ name: String) -> Bool {
-        name.count == 1 && !["x", "y", "r", "θ"].contains(name.lowercased())
-    }
-
     /// Nothing for functions such as `a = 2x`, or `a = 2 for x < 3`.
-    fileprivate init?(
-        body: [Token], definedBy definition: Definition
+    init?(
+        body: [Token], signature: FunctionSignature, _ vocabulary: MathVocabulary
     ) throws(MathExpression.ParseError) {
-        guard definition.parameter == nil, Self.canBeNamed(definition.name) else { return nil }
+        guard signature.parameters.isEmpty, vocabulary.canNameSlider(signature.name) else { return nil }
         let end = body.firstIndex { token in
             if case .keyword = token { true } else { token == .symbol("{") }
         } ?? body.endIndex
-        guard end > 0, distinctVariables(in: Array(body[..<end])).isEmpty,
-              distinctVariables(in: Array(body[end...])).allSatisfy({ $0 == definition.name })
+        guard end > 0, distinctVariables(in: body[..<end]).isEmpty,
+              distinctVariables(in: body[end...]).allSatisfy({ $0 == signature.name })
         else { return nil }
 
-        var parser = Parser(tokens: body)
-        let (syntax, condition) = try parser.parseSlider()
-        name = definition.name
+        let (syntax, condition) = try Parser.slider(body)
+        name = signature.name
         self.syntax = syntax
         self.condition = condition
         value = compile(syntax)(0, 0) + 0
-        let isNumber = !body.contains { if case .parameter = $0 { true } else { false } }
+        let isNumber = !body.contains { if case .slider = $0 { true } else { false } }
         guard isNumber, value.isFinite else {
             throw .init(message: "A slider needs a number, like \(name) = 2")
         }
@@ -485,8 +523,7 @@ nonisolated struct SliderDefinition: Sendable, Equatable {
     private static func usualRange(for value: Double) -> ClosedRange<Double> {
         let size = abs(value)
         guard size > 10 else { return -10...10 }
-        let magnitude = pow(10, floor(log10(size)))
-        let limit = ([1.0, 2, 5].first { $0 * magnitude >= size } ?? 10) * magnitude
+        let limit = GridSpacing.roundNumber(atLeast: size)
         return -limit...limit
     }
 
@@ -502,13 +539,8 @@ nonisolated struct SliderDefinition: Sendable, Equatable {
         let first = (range.lowerBound / step - 1e-9).rounded(.up)
         let last = (range.upperBound / step + 1e-9).rounded(.down)
         let rounded = min(max((value / step).rounded(), first), last) * step
-        var number = String(format: "%.\(max(0, -Int(exponent)))f", rounded)
-        if number.contains(".") {
-            while number.hasSuffix("0") { number.removeLast() }
-            if number.hasSuffix(".") { number.removeLast() }
-        }
-        if number == "-0" { number = "0" }
-        let condition = firstCondition(in: text).map { " " + text[$0...] } ?? ""
+        let number = String(rounded, maximumDecimals: max(0, -Int(exponent)))
+        let condition = conditionStart(in: text).map { " " + text[$0...] } ?? ""
         return "\(text[...equals]) \(number)\(condition)"
     }
 }
@@ -528,9 +560,8 @@ nonisolated struct MathEquation: Sendable {
     private let rightFunction: MathExpression.Function
 
     fileprivate init(left: [Token], right: [Token]) throws(MathExpression.ParseError) {
-        var leftParser = Parser(tokens: left), rightParser = Parser(tokens: right)
-        self.left = try leftParser.parse()
-        self.right = try rightParser.parse()
+        self.left = try Parser.expression(left)
+        self.right = try Parser.expression(right)
         let variables = distinctVariables(in: left + right)
         guard let variable = variables.first else {
             throw .init(message: "An equation needs a variable, like x")
@@ -538,10 +569,7 @@ nonisolated struct MathEquation: Sendable {
         guard Set(variables.map { $0.lowercased() }) != ["r", "θ"] else {
             throw .init(message: "Write polar curves like r = 2cos(θ)")
         }
-        guard variables.count == 1 else {
-            let names = variables.formatted(.list(type: .and))
-            throw .init(message: "Use only x and y, not \(names)")
-        }
+        guard variables.count == 1 else { throw .uses(variables, insteadOf: "only x and y") }
         self.variable = variable
         leftFunction = compile(self.left)
         rightFunction = compile(self.right)
@@ -563,32 +591,36 @@ nonisolated struct MathRelation: Sendable, Equatable {
     let left: MathSyntax
     let right: MathSyntax
 
+    /// The sides to compare, which are equal in the same places.
+    private let comparedLeft: MathSyntax
+    private let comparedRight: MathSyntax
     private let leftFunction: MathExpression.Function
     private let rightFunction: MathExpression.Function
 
     fileprivate init(left: [Token], right: [Token]) throws(MathExpression.ParseError) {
-        var leftParser = Parser(tokens: left), rightParser = Parser(tokens: right)
-        self.left = try leftParser.parse()
-        self.right = try rightParser.parse()
-        // A square is never negative, which would make its zeros hard to find.
-        var (leftSide, rightSide) = (self.left, self.right)
-        if rightSide.isZero { leftSide = leftSide.withSameZeros }
-        if leftSide.isZero { rightSide = rightSide.withSameZeros }
-        leftFunction = compile(leftSide, hasY: true)
-        rightFunction = compile(rightSide, hasY: true)
+        self.init(between: try Parser.expression(left), and: try Parser.expression(right), isEquation: true)
     }
 
-    /// Where the sides of an inequality are equal, or change places.
-    fileprivate init(between left: MathSyntax, and right: MathSyntax) {
+    /// - Parameter isEquation: Not for the boundary of an inequality, where the sides change places.
+    fileprivate init(between left: MathSyntax, and right: MathSyntax, isEquation: Bool = false) {
         self.left = left
         self.right = right
-        leftFunction = compile(left, hasY: true)
-        rightFunction = compile(right, hasY: true)
+        // A square is never negative, which would make its zeros hard to find.
+        comparedLeft = isEquation && right.isZero ? left.withSameZeros : left
+        comparedRight = isEquation && left.isZero ? right.withSameZeros : right
+        leftFunction = compile(comparedLeft, hasY: true)
+        rightFunction = compile(comparedRight, hasY: true)
     }
 
     /// Zero where the equation is true.
     func difference(at point: CGPoint) -> Double {
         leftFunction(point.x, point.y) - rightFunction(point.x, point.y)
+    }
+
+    /// Calculates the same as `difference(at:)`, but shares nothing with it. See `concurrentMap`.
+    func compiledDifference() -> @Sendable (CGPoint) -> Double {
+        let left = compile(comparedLeft, hasY: true), right = compile(comparedRight, hasY: true)
+        return { left($0.x, $0.y) - right($0.x, $0.y) }
     }
 
     /// The size of the larger side.
@@ -603,26 +635,41 @@ nonisolated struct MathRelation: Sendable, Equatable {
 
 /// An inequality in x, y or both, such as `y > x^2`. Any other single variable runs across, like x.
 nonisolated struct MathInequality: Sendable {
-    typealias Sign = MathSign
-
     let left: MathSyntax
-    let sign: Sign
+    let sign: MathSign
     let right: MathSyntax
-
-    /// Whether the points where both sides are equal don't count.
-    var isStrict: Bool { sign == .less || sign == .greater }
 
     /// The difference of this is negative where a strict inequality is true, and zero or positive
     /// where another one is.
     let boundary: MathRelation
 
-    fileprivate init(
-        left: Substring, signAndRight text: Substring, parameters: [String: Double]
-    ) throws(MathExpression.ParseError) {
+    fileprivate init(left: [Token], sign: MathSign, right: [Token]) throws(MathExpression.ParseError) {
+        self.left = try Parser.expression(left)
+        self.sign = sign
+        self.right = try Parser.expression(right)
+        let variables = distinctVariables(in: left + right)
+        guard !variables.isEmpty else {
+            throw .init(message: "An inequality needs a variable, like x")
+        }
+        guard variables.count == 1 || isInXAndY(variables) else {
+            throw .uses(variables, insteadOf: "only x and y")
+        }
+        boundary = sign == .less || sign == .greaterOrEqual
+            ? MathRelation(between: self.left, and: self.right)
+            : MathRelation(between: self.right, and: self.left)
+    }
+}
+
+private nonisolated extension MathSign {
+    /// The sign that the text of an inequality starts with, and what is on its right.
+    static func split(
+        _ text: Substring
+    ) throws(MathExpression.ParseError) -> (sign: MathSign, right: Substring) {
         var rest = text
         let symbol = rest.removeFirst()
         let hasEquals = rest.first == "="
         if hasEquals { rest.removeFirst() }
+        let sign: MathSign
         switch (symbol, hasEquals) {
         case ("<", false): sign = .less
         case (">", false): sign = .greater
@@ -633,28 +680,11 @@ nonisolated struct MathInequality: Sendable {
         guard !rest.contains(where: { "=<>≤≥".contains($0) }) else {
             throw .init(message: "Use only one inequality sign")
         }
-
-        let (leftTokens, rightTokens) = (
-            try tokenize(left, parameters), try tokenize(rest, parameters)
-        )
-        var leftParser = Parser(tokens: leftTokens), rightParser = Parser(tokens: rightTokens)
-        self.left = try leftParser.parse()
-        self.right = try rightParser.parse()
-        let variables = distinctVariables(in: leftTokens + rightTokens)
-        guard !variables.isEmpty else {
-            throw .init(message: "An inequality needs a variable, like x")
-        }
-        guard variables.count == 1 || isInXAndY(variables) else {
-            let names = variables.formatted(.list(type: .and))
-            throw .init(message: "Use only x and y, not \(names)")
-        }
-        boundary = sign == .less || sign == .greaterOrEqual
-            ? MathRelation(between: self.left, and: self.right)
-            : MathRelation(between: self.right, and: self.left)
+        return (sign, rest)
     }
 }
 
-private nonisolated extension MathSyntax {
+nonisolated extension MathSyntax {
     var isZero: Bool {
         if case .number(0, _) = withoutParentheses { true } else { false }
     }
@@ -677,512 +707,21 @@ private nonisolated extension MathSyntax {
     }
 }
 
-// MARK: - Names
-
-private nonisolated let constants: [String: Double] = [
-    "pi": .pi, "π": .pi, "tau": 2 * .pi, "τ": 2 * .pi, "e": M_E,
-]
-
-private nonisolated let functions: [String: @Sendable (Double) -> Double] = [
-    "sin": { sin($0) }, "cos": { cos($0) }, "tan": { tan($0) },
-    "sec": { 1 / cos($0) }, "csc": { 1 / sin($0) }, "cot": { 1 / tan($0) },
-    "asin": { asin($0) }, "acos": { acos($0) }, "atan": { atan($0) },
-    "arcsin": { asin($0) }, "arccos": { acos($0) }, "arctan": { atan($0) },
-    "sinh": { sinh($0) }, "cosh": { cosh($0) }, "tanh": { tanh($0) },
-    "sqrt": { sqrt($0) }, "cbrt": { cbrt($0) }, "exp": { exp($0) },
-    "ln": { log($0) }, "log": { log10($0) }, "log10": { log10($0) }, "log2": { log2($0) },
-    "abs": { abs($0) }, "floor": { floor($0) }, "ceil": { ceil($0) }, "round": { $0.rounded() },
-    "sign": { $0 > 0 ? 1 : $0 < 0 ? -1 : $0 },
-]
-
-/// Longest first, so `sinh` wins over `sin` and `exp` over `e`.
-private nonisolated let knownNames = (Array(constants.keys) + functions.keys)
-    .sorted { $0.count > $1.count }
-
-// MARK: - Tokens
-
-private nonisolated enum Token: Equatable {
-    case number(Double, text: String)
-    case constant(String)
-    case variable(String)
-    case parameter(String, value: Double)
-    case function(String)
-    /// `for`, `if`, `otherwise` or `else`.
-    case keyword(String)
-    case symbol(Character)
-
-    var description: String {
-        switch self {
-        case .number(let value, _): value.formatted()
-        case .constant(let name), .variable(let name), .parameter(let name, _),
-             .function(let name), .keyword(let name):
-            name
-        case .symbol(let symbol): String(symbol)
-        }
+/// The variables a function depends on: its parameters, or else all letters of its body. None for a
+/// constant such as `z = 5`, and one at most on the 2D graph.
+private nonisolated func inputNames(
+    of body: [Token], signature: FunctionSignature?, for dimensions: GraphDimensions
+) throws(MathExpression.ParseError) -> [String] {
+    let variables = distinctVariables(in: body)
+    if let signature {
+        if variables.contains(signature.name) { throw .usesItself(signature.name) }
+        try signature.checkVariables(of: body)
+        if !signature.parameters.isEmpty { return signature.parameters }
     }
-}
-
-private nonisolated let conditionWords: Set = ["for", "if"]
-private nonisolated let elseWords: Set = ["otherwise", "else"]
-
-/// Where the conditions of a piecewise function start, such as `for x < 3` or `{x < 3}`.
-private nonisolated func firstCondition(in text: String) -> String.Index? {
-    text.matches(of: /\{|\p{L}+/).first {
-        $0.output == "{" || conditionWords.contains($0.output.lowercased())
-    }?.range.lowerBound
-}
-
-/// What a function is called, and its parameter when written as `f(t)`.
-private nonisolated struct Definition {
-    let name: String
-    let parameter: String?
-
-    /// Whether the name is a variable of its own body, which makes `x = cos(x)` an equation.
-    func isCircular(with body: [Token]) -> Bool {
-        let variables = distinctVariables(in: body)
-        return parameter == nil && variables.contains(name)
-            && (variables.count == 1 || isInXAndY(variables))
-    }
-
-    /// Whether it is a distance from the origin, at an angle called θ.
-    func isPolar(with body: [Token]) -> Bool {
-        name.lowercased() == "r"
-            && ([parameter].compactMap(\.self) + distinctVariables(in: body))
-                .allSatisfy { $0.lowercased() == "θ" }
-    }
-}
-
-/// Reads the left side of `z = t` or `f(t) = t^2`. Nothing if it isn't the name of a function.
-private nonisolated func definition(
-    from left: Substring, _ parameters: [String: Double]
-) throws(MathExpression.ParseError) -> Definition? {
-    let text = left.filter { !$0.isWhitespace }
-    // Not \d, which includes ².
-    guard let match = text.wholeMatch(of: /(\p{L}[\p{L}0-9_]*)(?:\((\p{L})\))?/) else { return nil }
-    let definition = Definition(name: String(match.1), parameter: match.2.map(String.init))
-    if isCalculation(left, readAs: definition, parameters) { return nil }
-    for name in [definition.name, definition.parameter].compactMap(\.self)
-    where knownNames.contains(name) {
-        throw .init(message: "“\(name)” already has a meaning")
-    }
-    return definition
-}
-
-/// Whether something that could be a name is math, like `sin(x)`, `sin t`, `pix` or `sinx`.
-/// Names such as `cost` and `speed` also have known names in them, or letters that could be
-/// variables.
-private nonisolated func isCalculation(
-    _ left: Substring, readAs definition: Definition, _ parameters: [String: Double]
-) -> Bool {
-    let words = left.split { !$0.isLetter && !$0.isNumber }
-    if words.count > 1, words.contains(where: { functions[$0.lowercased()] != nil }) { return true }
-
-    let tokens = splitNames(in: definition.name[...], parameters)
-    let variables = distinctVariables(in: tokens).map { $0.lowercased() }
-    if let parameter = definition.parameter {
-        // `xsin(x)`
-        guard case .function = tokens.last else { return false }
-        return variables.allSatisfy { $0 == parameter.lowercased() }
-    }
-    return tokens.count > 1 && !variables.isEmpty
-        && variables.allSatisfy { ["x", "y", "θ"].contains($0) }
-}
-
-/// Splits letters that were run together, as in `xsin` or `pit`. Letters that aren't part of a
-/// known name are variables. Capitals only matter for single letters, so `Sin` works and `E` is
-/// free to use.
-private nonisolated func splitNames(
-    in word: Substring, _ parameters: [String: Double]
-) -> [Token] {
-    var tokens: [Token] = []
-    var rest = word
-    while let letter = rest.first {
-        let known = knownNames.first { name in
-            name.count == 1 ? rest.hasPrefix(name) : rest.lowercased().hasPrefix(name)
-        }
-        if let known {
-            tokens.append(constants[known] == nil ? .function(known) : .constant(known))
-            rest.removeFirst(known.count)
-        } else {
-            let name = String(letter)
-            tokens.append(parameters[name].map { .parameter(name, value: $0) } ?? .variable(name))
-            rest.removeFirst()
-        }
-    }
-    return tokens
-}
-
-/// In order of appearance.
-private nonisolated func distinctVariables(in tokens: [Token]) -> [String] {
-    var variables: [String] = []
-    for case .variable(let name) in tokens where !variables.contains(name) {
-        variables.append(name)
+    guard dimensions == .three || variables.count <= 1 else {
+        throw .uses(variables, insteadOf: "one variable")
     }
     return variables
-}
-
-/// Whether there are two variables, and those are x and y.
-private nonisolated func isInXAndY(_ variables: [String]) -> Bool {
-    Set(variables.map { $0.lowercased() }) == ["x", "y"]
-}
-
-/// The one variable the function depends on, or nil for a constant such as `z = 5`.
-private nonisolated func inputVariable(
-    of tokens: [Token], definedBy definition: Definition?
-) throws(MathExpression.ParseError) -> String? {
-    let variables = distinctVariables(in: tokens)
-    if let name = definition?.name, variables.contains(name) {
-        throw .init(message: "“\(name)” can’t be defined using itself")
-    }
-    if let parameter = definition?.parameter,
-       let other = variables.first(where: { $0 != parameter }) {
-        throw .init(message: "Unknown variable “\(other)”")
-    }
-    guard variables.count <= 1 else {
-        throw .init(message: "Use one variable, not \(variables.formatted(.list(type: .and)))")
-    }
-    return definition?.parameter ?? variables.first
-}
-
-/// Whether there is a comma inside of the first parentheses, as in `(2, 3)`.
-private nonisolated func startsWithPair(_ tokens: [Token]) -> Bool {
-    guard tokens.first == .symbol("(") else { return false }
-    var depth = 0
-    for token in tokens {
-        switch token {
-        case .symbol("("): depth += 1
-        case .symbol(")"): depth -= 1
-        case .symbol(",") where depth == 1: return true
-        default: break
-        }
-        if depth == 0 { return false }
-    }
-    return false
-}
-
-private nonisolated func tokenize(
-    _ text: Substring, _ parameters: [String: Double]
-) throws(MathExpression.ParseError) -> [Token] {
-    var tokens: [Token] = []
-    var rest = text
-
-    while let character = rest.first {
-        switch character {
-        case _ where character.isWhitespace:
-            rest.removeFirst()
-
-        case "0"..."9", ".":
-            let digits = rest.prefix { ("0"..."9").contains($0) || $0 == "." }
-            guard let value = Double(digits) else {
-                throw .init(message: "“\(digits)” isn’t a number")
-            }
-            tokens.append(.number(value, text: String(digits)))
-            rest.removeFirst(digits.count)
-
-        case _ where character.isLetter:
-            let word = rest.prefix { $0.isLetter }
-            if conditionWords.union(elseWords).contains(word.lowercased()) {
-                tokens.append(.keyword(word.lowercased()))
-                rest.removeFirst(word.count)
-                continue
-            }
-            let names = splitNames(in: word, parameters)
-            let variables = distinctVariables(in: names)
-            guard variables.count <= 1 || isInXAndY(variables) else {
-                throw .init(message: "Unknown name “\(word)”")
-            }
-            tokens += names
-            rest.removeFirst(word.count)
-            // `log10` and `log2` are the only names with digits in them.
-            let base = rest.prefix { $0.isNumber }
-            if names.last == .function("log"), base == "10" || base == "2" {
-                tokens[tokens.count - 1] = .function("log" + base)
-                rest.removeFirst(base.count)
-            }
-
-        default:
-            switch character {
-            case "+", "-", "*", "/", "^", "(", ")": tokens.append(.symbol(character))
-            case "−", "–", "—": tokens.append(.symbol("-"))
-            case "×", "·", "⋅": tokens.append(.symbol("*"))
-            case "÷": tokens.append(.symbol("/"))
-            case "²": tokens += [.symbol("^"), .number(2, text: "2")]
-            case "³": tokens += [.symbol("^"), .number(3, text: "3")]
-            case "<" where rest.dropFirst().first == "=":
-                tokens.append(.symbol("≤"))
-                rest.removeFirst()
-            case ">" where rest.dropFirst().first == "=":
-                tokens.append(.symbol("≥"))
-                rest.removeFirst()
-            case "<", ">", "≤", "≥", "=", "{", "}", ",", ":": tokens.append(.symbol(character))
-            case ";": tokens.append(.symbol(","))
-            case "√": tokens.append(.function("sqrt"))
-            case "∛": tokens.append(.function("cbrt"))
-            default: throw .init(message: "Unexpected “\(character)”")
-            }
-            rest.removeFirst()
-        }
-    }
-    return tokens
-}
-
-// MARK: - Parser
-
-/// Recursive descent, loosest binding first:
-///
-///     function  = piece ("," piece)* | "{" case ("," case)* "}"
-///     piece     = sum (("for" | "if") condition | "{" condition "}" | "otherwise")?
-///     case      = condition ":" sum | sum
-///     pairs     = pair ("," pair)* ("for" condition | "{" condition "}")?
-///     pair      = "(" sum "," sum ")"
-///     condition = sum (("<" | ">" | "≤" | "≥" | "=") sum)+
-///     sum     = product (("+" | "-") product)*
-///     product = unary (("*" | "/") unary | power)*      a bare power multiplies implicitly
-///     unary   = ("+" | "-") unary | power
-///     power   = primary ("^" unary)?
-///     primary = number | constant | variable | "(" sum ")" | function call
-private nonisolated struct Parser {
-    typealias ParseError = MathExpression.ParseError
-
-    let tokens: [Token]
-    var position = 0
-
-    init(tokens: [Token]) {
-        self.tokens = tokens
-    }
-
-    private var next: Token? {
-        position < tokens.count ? tokens[position] : nil
-    }
-
-    private mutating func consume(_ symbol: Character) -> Bool {
-        guard next == .symbol(symbol) else { return false }
-        position += 1
-        return true
-    }
-
-    private var unexpected: ParseError {
-        guard let next else { return ParseError(message: "This function is incomplete") }
-        return ParseError(message: "Unexpected “\(next.description)”")
-    }
-
-    mutating func parse() throws(ParseError) -> MathSyntax {
-        let result = try sum()
-        guard next == nil else { throw unexpected }
-        return result
-    }
-
-    /// Something that may have conditions, such as `-x for x < 0, x^2 for x >= 0`.
-    mutating func parseFunction() throws(ParseError) -> MathSyntax {
-        let isInBraces = consume("{")
-        var pieces: [MathPiece] = []
-        repeat {
-            if let last = pieces.last, last.condition == nil {
-                throw ParseError(message: "Only the last part can go without a condition")
-            }
-            pieces.append(isInBraces ? try pieceInBraces() : try piece())
-        } while consume(",")
-        if isInBraces, !consume("}") {
-            throw next == nil ? ParseError(message: "Missing “}”") : unexpected
-        }
-        guard next == nil else { throw unexpected }
-        if pieces.count == 1, pieces[0].condition == nil { return pieces[0].value }
-        return .pieces(pieces)
-    }
-
-    private mutating func piece() throws(ParseError) -> MathPiece {
-        let value = try sum()
-        if case .keyword(let word) = next, elseWords.contains(word) {
-            position += 1
-            return MathPiece(value: value, condition: nil)
-        }
-        return MathPiece(value: value, condition: try conditionAfterValue())
-    }
-
-    private mutating func conditionAfterValue() throws(ParseError) -> MathCondition? {
-        if case .keyword(let word) = next, conditionWords.contains(word) {
-            position += 1
-            return try condition()
-        }
-        guard consume("{") else { return nil }
-        let condition = try condition()
-        guard consume("}") else {
-            throw next == nil ? ParseError(message: "Missing “}”") : unexpected
-        }
-        return condition
-    }
-
-    /// A number that may have a condition.
-    mutating func parseSlider() throws(ParseError) -> (value: MathSyntax, range: MathCondition?) {
-        let value = try sum()
-        let condition = try conditionAfterValue()
-        guard next == nil else { throw unexpected }
-        return (value, condition)
-    }
-
-    /// Points, or a curve that may have a condition.
-    mutating func parsePairs() throws(ParseError) -> (pairs: [MathPair], condition: MathCondition?) {
-        var pairs: [MathPair] = []
-        repeat {
-            guard consume("(") else { throw unexpected }
-            let x = try sum()
-            guard consume(",") else { throw unexpected }
-            let y = try sum()
-            guard next != .symbol(",") else {
-                throw ParseError(message: "Points have two coordinates, like (2, 3)")
-            }
-            guard consume(")") else {
-                throw next == nil ? ParseError(message: "Missing “)”") : unexpected
-            }
-            pairs.append(MathPair(x: x, y: y))
-        } while consume(",")
-        let condition = try conditionAfterValue()
-        guard next == nil else { throw unexpected }
-        return (pairs, condition)
-    }
-
-    /// As in `{x < 0: -x, x^2}`, with the condition first.
-    private mutating func pieceInBraces() throws(ParseError) -> MathPiece {
-        let first = try sum()
-        guard sign != nil || next == .symbol(":") else {
-            return MathPiece(value: first, condition: nil)
-        }
-        let condition = try condition(startingWith: first)
-        guard consume(":") else {
-            throw next == nil ? ParseError(message: "Missing “:” after the condition") : unexpected
-        }
-        return MathPiece(value: try sum(), condition: condition)
-    }
-
-    private var sign: MathSign? {
-        guard case .symbol(let symbol) = next else { return nil }
-        return MathSign(rawValue: String(symbol))
-    }
-
-    private mutating func condition(
-        startingWith first: MathSyntax? = nil
-    ) throws(ParseError) -> MathCondition {
-        let first = if let first { first } else { try sum() }
-        var sides = [first], signs: [MathSign] = []
-        while let sign {
-            position += 1
-            signs.append(sign)
-            sides.append(try sum())
-        }
-        guard !signs.isEmpty else { throw ParseError(message: "Write conditions like x < 3") }
-        return MathCondition(sides: sides, signs: signs)
-    }
-
-    private mutating func sum() throws(ParseError) -> MathSyntax {
-        var left = try product()
-        while true {
-            if consume("+") {
-                left = .sum(left, try product())
-            } else if consume("-") {
-                left = .difference(left, try product())
-            } else {
-                return left
-            }
-        }
-    }
-
-    private mutating func product() throws(ParseError) -> MathSyntax {
-        var left = try unary()
-        while true {
-            if consume("*") {
-                left = .product(left, try unary(), isExplicit: true)
-            } else if consume("/") {
-                left = .quotient(left, try unary())
-            } else if startsImplicitFactor(allowingFunctions: true) {
-                left = .product(left, try power(), isExplicit: false)
-            } else {
-                return left
-            }
-        }
-    }
-
-    /// Digits can't follow directly (`x 2`), as that is more likely a typo than a product.
-    private func startsImplicitFactor(allowingFunctions: Bool) -> Bool {
-        switch next {
-        case .variable, .parameter, .constant, .symbol("("): true
-        case .function: allowingFunctions
-        default: false
-        }
-    }
-
-    private mutating func unary() throws(ParseError) -> MathSyntax {
-        if consume("-") {
-            return .negative(try unary())
-        }
-        if consume("+") {
-            return .positive(try unary())
-        }
-        return try power()
-    }
-
-    private mutating func power() throws(ParseError) -> MathSyntax {
-        let base = try primary()
-        guard consume("^") else { return base }
-        return .power(base, try unary())
-    }
-
-    private mutating func primary() throws(ParseError) -> MathSyntax {
-        switch next {
-        case .number(let value, let text):
-            position += 1
-            return .number(value, text: text)
-        case .constant(let name):
-            position += 1
-            return .constant(name)
-        case .variable(let name):
-            position += 1
-            return .variable(name)
-        case .parameter(let name, let value):
-            position += 1
-            return .parameter(name, value: value)
-        case .symbol("("):
-            return try parenthesized()
-        case .function(let name):
-            position += 1
-            return try call(to: name)
-        default:
-            throw unexpected
-        }
-    }
-
-    private mutating func parenthesized() throws(ParseError) -> MathSyntax {
-        guard consume("(") else { throw unexpected }
-        let result = try sum()
-        guard consume(")") else {
-            throw next == nil ? ParseError(message: "Missing “)”") : unexpected
-        }
-        return .parentheses(result)
-    }
-
-    /// Handles `sin(x)`, `sin 2x` and `sin^2(x)`.
-    private mutating func call(to name: String) throws(ParseError) -> MathSyntax {
-        var exponent: MathSyntax?
-        if consume("^") {
-            guard case .number(let value, let text) = next else {
-                throw ParseError(message: "Write powers as \(name)(x)^n")
-            }
-            position += 1
-            exponent = .number(value, text: text)
-        }
-
-        let argument = next == .symbol("(") ? try parenthesized() : try bareArgument()
-        return .call(name, power: exponent, argument: argument)
-    }
-
-    /// Without parentheses, the argument is the product up to the next operator or function,
-    /// so `sin 2x cos x` means `sin(2x) · cos(x)`.
-    private mutating func bareArgument() throws(ParseError) -> MathSyntax {
-        var left = try unary()
-        while startsImplicitFactor(allowingFunctions: false) {
-            left = .product(left, try power(), isExplicit: false)
-        }
-        return left
-    }
 }
 
 // MARK: - Evaluation
@@ -1197,12 +736,12 @@ private nonisolated func compile(
     case .number(let value, _):
         return { _, _ in value }
     case .constant(let name):
-        let value = constants[name]!
+        let value = constantValues[name]!
         return { _, _ in value }
     case .variable(let name):
         if hasY && name.lowercased() == "y" { return { _, y in y } }
         return { x, _ in x }
-    case .parameter(_, let value):
+    case .slider(_, let value):
         return { _, _ in value }
     case .parentheses(let content), .positive(let content):
         return compile(content, hasY: hasY)
@@ -1225,7 +764,7 @@ private nonisolated func compile(
         let base = compile(base, hasY: hasY), exponent = compile(exponent, hasY: hasY)
         return { pow(base($0, $1), exponent($0, $1)) }
     case .call(let name, let exponent, let argument):
-        let function = functions[name]!, argument = compile(argument, hasY: hasY)
+        let function = realFunctions[name]!, argument = compile(argument, hasY: hasY)
         guard let exponent = exponent.map({ compile($0, hasY: hasY) }) else {
             return { function(argument($0, $1)) }
         }

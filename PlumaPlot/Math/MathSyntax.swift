@@ -10,7 +10,7 @@ nonisolated indirect enum MathSyntax: Equatable, Sendable {
     case constant(String)
     case variable(String)
     /// A letter with the value of its slider.
-    case parameter(String, value: Double)
+    case slider(String, value: Double)
     case parentheses(MathSyntax)
     case positive(MathSyntax)
     case negative(MathSyntax)
@@ -32,31 +32,27 @@ nonisolated indirect enum MathSyntax: Equatable, Sendable {
         return syntax
     }
 
-    var hasVariable: Bool {
+    var hasVariable: Bool { !variables.isEmpty }
+
+    var variables: Set<String> {
         switch self {
-        case .number, .constant, .parameter: false
-        case .variable: true
+        case .number, .constant, .slider: []
+        case .variable(let name): [name]
         case .parentheses(let content), .positive(let content), .negative(let content):
-            content.hasVariable
+            content.variables
         case .sum(let left, let right), .difference(let left, let right),
              .product(let left, let right, _), .quotient(let left, let right),
              .power(let left, let right):
-            left.hasVariable || right.hasVariable
+            left.variables.union(right.variables)
         case .call(_, let power, let argument):
-            power?.hasVariable == true || argument.hasVariable
+            argument.variables.union(power?.variables ?? [])
         case .pieces(let pieces):
-            pieces.contains { piece in
-                piece.value.hasVariable
-                    || piece.condition?.sides.contains(where: \.hasVariable) == true
+            pieces.reduce(into: []) { variables, piece in
+                variables.formUnion(piece.value.variables)
+                variables.formUnion(piece.condition?.variables ?? [])
             }
         }
     }
-}
-
-/// Two coordinates, such as `(cos(t), sin(t))`.
-nonisolated struct MathPair: Equatable, Sendable {
-    let x: MathSyntax
-    let y: MathSyntax
 }
 
 /// A part of a piecewise function.
@@ -71,10 +67,24 @@ nonisolated struct MathCondition: Equatable, Sendable {
     let sides: [MathSyntax]
     /// Those between the sides, so one less.
     let signs: [MathSign]
+    /// More that have to be true too, as in `0 < x < 3 and y > 0`. Only on the 3D graph.
+    var others: [MathCondition] = []
+
+    /// This one alone, and the others.
+    var all: [MathCondition] { [MathCondition(sides: sides, signs: signs)] + others }
+
+    var variables: Set<String> {
+        all.reduce(into: []) { variables, condition in
+            for side in condition.sides { variables.formUnion(side.variables) }
+        }
+    }
 }
 
 nonisolated enum MathSign: String, Sendable {
     case less = "<", greater = ">", lessOrEqual = "≤", greaterOrEqual = "≥", equal = "="
+
+    /// Whether equal sides don't count.
+    var isStrict: Bool { self == .less || self == .greater }
 
     func isTrue(_ left: Double, _ right: Double) -> Bool {
         switch self {
@@ -92,4 +102,12 @@ nonisolated struct MathFormula: Equatable, Sendable {
     let name: String
     let parameter: String?
     let body: MathSyntax
+}
+
+/// One or more tuples of coordinates and their left side: `(2, 3)`, or `c(t) = (t, 1/t) for t > 0`.
+nonisolated struct TupleFormula: Equatable, Sendable {
+    let name: String?
+    let parameter: String?
+    let tuples: [[MathSyntax]]
+    let condition: MathCondition?
 }

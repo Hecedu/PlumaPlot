@@ -5,7 +5,7 @@
 
 import SwiftUI
 
-/// The cells of a table, with its best-fit line below.
+/// The cells of a table, with its best-fit line or plane below.
 struct TableEditor: View {
     /// Its place in the list, counting from 1.
     let number: Int
@@ -18,11 +18,14 @@ struct TableEditor: View {
     /// Longer tables scroll.
     private static let maximumVisibleRowCount = 8
 
+    private var names: [String] { Array(["x", "y", "z"].prefix(table.columns.count)) }
+    private var isInSpace: Bool { function.dimensions == .three }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    ForEach(["x", "y"], id: \.self) { name in
+                    ForEach(names, id: \.self) { name in
                         Text(name)
                             .italic()
                             .foregroundStyle(.note)
@@ -39,33 +42,36 @@ struct TableEditor: View {
             }
 
             HStack {
-                Toggle("Best-Fit Line", isOn: Binding {
-                    table.showsLine
+                Toggle(isInSpace ? "Best-Fit Plane" : "Best-Fit Line", isOn: Binding {
+                    table.showsBestFit
                 } set: {
-                    function.table?.showsLine = $0
+                    function.table?.showsBestFit = $0
                 })
                 .toggleStyle(.checkbox)
-                .help("Draw the straight line closest to the points")
+                .help("Draw the \(isInSpace ? "plane" : "straight line") closest to the points")
                 Spacer()
                 Button("Show All Points", systemImage: "viewfinder", action: onShowPoints)
                     .labelStyle(.iconOnly)
                     .smallButton()
-                    .disabled(function.points.isEmpty)
+                    .disabled(!function.hasPoints)
                     .help("Move and zoom the graph to these points")
             }
             .font(.callout)
 
-            if let fit = function.fit, let statement = function.statement {
+            if let fit = function.fitTexts, let statement = function.statement {
                 VStack(alignment: .leading, spacing: 4) {
-                    FormulaView(statement: statement, text: fit.text)
+                    FormulaView(statement: statement, text: fit.formula)
                         .accessibilityElement()
-                        .accessibilityLabel("Best-fit line")
-                        .accessibilityValue(fit.text)
-                    if let text = fit.determinationText {
+                        .accessibilityLabel(isInSpace ? "Best-fit plane" : "Best-fit line")
+                        .accessibilityValue(fit.formula)
+                    if let text = fit.rSquared {
                         Text(text)
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.note)
-                            .help("How well the line fits. 1 means that all points are on it.")
+                            .help(
+                                "How well the \(isInSpace ? "plane" : "line") fits. "
+                                    + "1 means that all points are on it."
+                            )
                     }
                 }
                 .textSelection(.enabled)
@@ -83,9 +89,10 @@ struct TableEditor: View {
                         VStack(spacing: 0) {
                             Divider()
                             HStack(spacing: 0) {
-                                field(for: row.x, name: "x", index: index)
-                                Divider()
-                                field(for: row.y, name: "y", index: index)
+                                ForEach(Array(zip(names, table.columns)), id: \.0) { name, column in
+                                    if name != "x" { Divider() }
+                                    field(for: row[keyPath: column], name: name, index: index)
+                                }
                             }
                         }
                         .frame(height: Self.rowHeight)
@@ -99,7 +106,7 @@ struct TableEditor: View {
             .scrollDisabled(table.rows.count <= Self.maximumVisibleRowCount)
             .onChange(of: focusedID) {
                 guard let focusedID,
-                      let row = table.rows.first(where: { [$0.x.id, $0.y.id].contains(focusedID) })
+                      let row = table.rows.first(where: { $0.contains(focusedID) })
                 else { return }
                 proxy.scrollTo(row.id)
             }
@@ -113,7 +120,7 @@ struct TableEditor: View {
         } set: { text in
             function.table?.setText(text, of: cell.id)
             // Below what was pasted. Otherwise the field may go on showing all of it.
-            if focusedID == cell.id, text.contains(where: { $0 == "\t" || $0.isNewline }) {
+            if focusedID == cell.id, DataTable.fillsSeveralCells(text) {
                 focusedID = function.fieldID
             }
         })

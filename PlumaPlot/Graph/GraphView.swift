@@ -5,41 +5,63 @@
 
 import SwiftUI
 
-/// A labeled point on the graph.
+/// A labeled point on the graph, in 2D or 3D.
 struct GraphMarker {
-    let x: Double
-    let y: Double
+    let point: SearchPoint
     /// Whether to make it stand out from the others.
     var isHighlighted = false
     /// Only called if there is room for it.
     let label: () -> String
 }
 
-/// The grid, axes, curves and markers. An equation in one variable is a line at each of its
-/// solutions, and an inequality an area. Drag to pan, or drag a curve to trace it; scroll or pinch to
-/// zoom.
+extension SearchOutcome {
+    /// The points, labeled with their coordinates.
+    func markers(
+        highlighting highlighted: SearchPoint?, format: @escaping (Double) -> String
+    ) -> [GraphMarker] {
+        points.map { point in
+            GraphMarker(point: point, isHighlighted: point == highlighted) { point.text(format: format) }
+        }
+    }
+}
+
+/// The grid, axes, curves and markers, with the first function on top of the others. An equation in one
+/// variable is a line at each of its solutions, and an inequality an area. Drag to pan, or drag a curve
+/// to trace it; scroll or pinch to zoom.
 struct GraphView: View {
     let functions: [PlottedFunction]
     var markers: [GraphMarker] = []
     var markerColor = Color.primary
     /// Shaded in the color of the markers.
     var range: GraphRange?
+    /// That of all of the graph, with the covered part.
     @Binding var viewport: GraphViewport
+    /// How much the sidebar covers on the right. Labels stay clear of it.
+    var coveredWidth = 0.0
+    /// With the axes, and the numbers and names on them.
+    var isGridShown = true
+    /// Finds those of equations in x and y and of inequalities.
+    var contours = ContourUpdater()
+    /// Not in a picture for a file.
+    var isInteractive = true
     @State private var trace: CurveTrace?
 
     var body: some View {
         GeometryReader { geometry in
             let tracer = CurveTracer(viewport: viewport, size: geometry.size)
+            let finders = finders(in: geometry.size)
+            let contours = foundContours(by: finders)
             Canvas { context, size in
-                drawGrid(in: context, size: size)
+                if isGridShown { drawGrid(in: context, size: size) }
                 drawRange(in: context, size: size)
-                drawCurves(in: context, size: size)
-                drawLabels(in: context, size: size)
+                drawCurves(contours: contours, in: context, size: size)
+                if isGridShown { drawLabels(in: context, size: size) }
                 drawMarkers(in: context, size: size)
                 drawTrace(in: context, size: size)
             }
             .accessibilityLabel("Graph")
-            .overlay {
+            .onChange(of: finders, initial: true) { self.contours.update(to: finders) }
+            .overlay { if isInteractive {
                 GraphInput(
                     onPan: { viewport.pan(by: $0) },
                     onZoom: { viewport.zoom(by: $0, around: $1, in: geometry.size) },
@@ -51,38 +73,68 @@ struct GraphView: View {
                     onTrace: { trace?.pointer = $0 },
                     onTraceEnd: { trace = nil }
                 )
-            }
+                // The pointer would change over the sidebar.
+                .padding(.trailing, coveredWidth)
+            } }
         }
         .background(Color(nsColor: .textBackgroundColor))
     }
 
+    /// Those of hidden functions are for their notes.
+    private func finders(in size: CGSize) -> [PlottedFunction.ID: ContourFinder] {
+        functions.reduce(into: [:]) { finders, function in
+            finders[function.id] = ContourFinder(
+                statement: function.statement, viewport: viewport, size: size
+            )
+        }
+    }
+
+    /// Only waits for the first one of a function, which would flash otherwise.
+    private func foundContours(
+        by finders: [PlottedFunction.ID: ContourFinder]
+    ) -> [PlottedFunction.ID: ContourUpdater.Found] {
+        var found = contours.found
+        for function in functions where function.isVisible && found[function.id] == nil {
+            guard let finder = finders[function.id] else { continue }
+            found[function.id] = ContourUpdater.Found(
+                request: finder, result: ContourCache.shared.contour(by: finder)
+            )
+        }
+        return found
+    }
+
     // MARK: Drawing
+
+    private func visibleSize(of size: CGSize) -> CGSize {
+        GraphArea(size: size, coveredWidth: coveredWidth).visibleSize
+    }
+
+    /// The grid lines across an axis: where they are on screen, and which multiples of `step` they are for.
+    private func gridLines(
+        across axis: MathExpression.Axis, step: Double, size: CGSize
+    ) -> [(index: Int, position: Double)] {
+        let range = viewport.visibleRange(along: axis, in: size)
+        return (Int(floor(range.lowerBound / step))...Int(ceil(range.upperBound / step))).map { index in
+            let value = Double(index) * step
+            return (index, viewport.screenPoint(x: value, y: value, in: size).position(along: axis))
+        }
+    }
 
     private func drawGrid(in context: GraphicsContext, size: CGSize) {
         let spacing = GridSpacing(scale: viewport.scale)
         let minorStep = spacing.major / Double(spacing.subdivisions)
         var minor = Path(), major = Path(), axes = Path()
 
-        for index in columnIndices(step: minorStep, size: size) {
-            let x = viewport.screenPoint(x: Double(index) * minorStep, y: 0, in: size).x
-            let line = Path { $0.addLines([CGPoint(x: x, y: 0), CGPoint(x: x, y: size.height)]) }
-            if index == 0 {
-                axes.addPath(line)
-            } else if index.isMultiple(of: spacing.subdivisions) {
-                major.addPath(line)
-            } else {
-                minor.addPath(line)
-            }
-        }
-        for index in rowIndices(step: minorStep, size: size) {
-            let y = viewport.screenPoint(x: 0, y: Double(index) * minorStep, in: size).y
-            let line = Path { $0.addLines([CGPoint(x: 0, y: y), CGPoint(x: size.width, y: y)]) }
-            if index == 0 {
-                axes.addPath(line)
-            } else if index.isMultiple(of: spacing.subdivisions) {
-                major.addPath(line)
-            } else {
-                minor.addPath(line)
+        for axis in [MathExpression.Axis.horizontal, .vertical] {
+            for (index, position) in gridLines(across: axis, step: minorStep, size: size) {
+                let line = axis.line(at: position, across: size)
+                if index == 0 {
+                    axes.addLines(line)
+                } else if index.isMultiple(of: spacing.subdivisions) {
+                    major.addLines(line)
+                } else {
+                    minor.addLines(line)
+                }
             }
         }
 
@@ -97,17 +149,16 @@ struct GraphView: View {
             context.fill(Path(frame), with: .color(markerColor.opacity(0.12)))
         }
         for edge in range.edges(in: viewport, size: size) {
-            context.stroke(
-                Path { $0.addLines(edge) },
-                with: .color(markerColor.opacity(0.8)),
-                style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
-            )
+            context.strokeRange(Path { $0.addLines(edge) }, color: markerColor)
         }
     }
 
-    private func drawCurves(in context: GraphicsContext, size: CGSize) {
+    private func drawCurves(
+        contours: [PlottedFunction.ID: ContourUpdater.Found], in context: GraphicsContext, size: CGSize
+    ) {
         let sampler = CurveSampler(viewport: viewport, size: size)
-        for function in functions where function.isVisible {
+        // From back to front: lower numbers are on top.
+        for function in functions.reversed() where function.isVisible {
             var path = Path()
             let width = function.thickness
             var ends: [(point: CGPoint, isIncluded: Bool)] = []
@@ -121,43 +172,30 @@ struct GraphView: View {
                     lines.forEach { path.addLines($0) }
                 }
                 ends = expression.ends.map { end in
-                    let isLevel = expression.inputAxis == .horizontal
-                    let (x, y) = isLevel ? (end.input, end.value) : (end.value, end.input)
-                    return (viewport.screenPoint(x: x, y: y, in: size), end.isIncluded)
+                    let point = CGPoint(input: end.input, value: end.value, along: expression.inputAxis)
+                    return (viewport.screenPoint(x: point.x, y: point.y, in: size), end.isIncluded)
                 }
             case .polar, .parametric:
                 guard let curve = function.statement?.curve else { continue }
-                let cache = ParametricCache.shared
-                for line in cache.lines(for: curve, viewport: viewport, size: size) {
+                for line in ParametricCache.shared.lines(for: curve, viewport: viewport, size: size) {
                     path.addLines(line.map(\.point))
                 }
                 ends = curve.endPoints.map {
                     (viewport.screenPoint(x: $0.point.x, y: $0.point.y, in: size), $0.isIncluded)
                 }
             case .equation(let equation):
-                let solutions = EquationSolver(viewport: viewport, size: size)
-                    .solutions(of: equation)
-                for value in solutions.values {
-                    let line = GraphRange(axis: equation.variableAxis, start: value, end: nil)
-                    line.edges(in: viewport, size: size).forEach { path.addLines($0) }
+                let shapes = EquationSolver(viewport: viewport, size: size).shapes(of: equation)
+                shapes.lines.forEach { path.addLines($0) }
+                for area in shapes.areas {
+                    context.fill(Path(area), with: .color(function.color.opacity(0.2)))
                 }
-                for range in solutions.ranges {
-                    let area = GraphRange(
-                        axis: equation.variableAxis, start: range.lowerBound, end: range.upperBound
-                    )
-                    guard let frame = area.frame(in: viewport, size: size) else { continue }
-                    context.fill(Path(frame), with: .color(function.color.opacity(0.2)))
-                }
-            case .relation(let relation):
-                let contour = ContourCache.shared.contour(of: relation, viewport: viewport, size: size)
-                fill(contour, color: function.color, lineWidth: width, in: context)
-                contour.outlines.forEach { path.addLines($0) }
-            case .inequality(let inequality):
-                let contour = ContourCache.shared
-                    .contour(of: inequality, viewport: viewport, size: size)
-                fill(contour, color: function.color, lineWidth: width, in: context)
-                contour.outlines.forEach { path.addLines($0) }
-            case .points, .slider, nil:
+            case .relation, .inequality:
+                guard let found = contours[function.id] else { continue }
+                let transform = found.transform(to: viewport, size: size)
+                fill(found.result, movedBy: transform, color: function.color, lineWidth: width, in: context)
+                found.result.lines.forEach { path.addLines($0) }
+                if !transform.isIdentity { path = path.applying(transform) }
+            case .points, .slider, .space, nil:
                 break
             }
             ends += function.points.map { (viewport.screenPoint(x: $0.x, y: $0.y, in: size), true) }
@@ -166,25 +204,21 @@ struct GraphView: View {
             )
             // Filled ones last, as hollow ones of another part may be in the same place.
             for end in ends.filter({ !$0.isIncluded }) + ends.filter(\.isIncluded) {
-                draw(
-                    end: end.point, isFilled: end.isIncluded, color: function.color,
-                    lineWidth: width, in: context
+                drawEnd(
+                    at: end.point, isFilled: end.isIncluded, color: function.color, lineWidth: width,
+                    in: context
                 )
             }
         }
     }
 
     /// A point, or where a part of a function ends. Hollow if the point isn't part of it.
-    private func draw(
-        end point: CGPoint, isFilled: Bool, color: Color, lineWidth: Double,
-        in context: GraphicsContext
+    private func drawEnd(
+        at point: CGPoint, isFilled: Bool, color: Color, lineWidth: Double, in context: GraphicsContext
     ) {
         // Core Graphics misbehaves with astronomically distant points.
         guard context.clipBoundingRect.insetBy(dx: -9, dy: -9).contains(point) else { return }
-        let radius = lineWidth + 2
-        let dot = Path(ellipseIn: CGRect(
-            x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius
-        ))
+        let dot = Path(ellipseIn: CGRect(center: point, radius: lineWidth + 2))
         let background = Color(nsColor: .textBackgroundColor)
         context.fill(dot, with: .color(isFilled ? color : background))
         context.stroke(dot, with: .color(color), lineWidth: lineWidth)
@@ -192,24 +226,16 @@ struct GraphView: View {
 
     /// Draws everything but the curves.
     private func fill(
-        _ contour: Contour, color: Color, lineWidth: Double, in context: GraphicsContext
+        _ contour: Contour, movedBy transform: CGAffineTransform, color: Color, lineWidth: Double,
+        in context: GraphicsContext
     ) {
-        let radius = lineWidth + 1.5
         for dot in contour.dots {
-            let frame = CGRect(
-                x: dot.x - radius, y: dot.y - radius, width: 2 * radius, height: 2 * radius
-            )
+            let frame = CGRect(center: dot.applying(transform), radius: lineWidth + 1.5)
             context.fill(Path(ellipseIn: frame), with: .color(color))
         }
-        // In one go, so no seams show between them.
-        let areas = Path { path in
-            path.addRects(contour.areas)
-            for shape in contour.shapes {
-                path.addLines(shape)
-                path.closeSubpath()
-            }
-        }
-        context.fill(areas, with: .color(color.opacity(0.2)))
+        var context = context
+        context.concatenate(transform)
+        context.fill(contour.shading, with: .color(color.opacity(0.2)))
     }
 
     /// Numbers and axis names follow their axis, and stop at the edge of the view when the axis is
@@ -217,45 +243,35 @@ struct GraphView: View {
     private func drawLabels(in context: GraphicsContext, size: CGSize) {
         let spacing = GridSpacing(scale: viewport.scale)
         let origin = viewport.screenPoint(x: 0, y: 0, in: size)
+        let visibleWidth = visibleSize(of: size).width
         let margin = 5.0
 
-        func resolve(_ value: Double) -> (text: GraphicsContext.ResolvedText, size: CGSize) {
-            let text = context.resolve(
-                Text(spacing.label(for: value))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            )
-            return (text, text.measure(in: size))
-        }
-        // A backing in the background color keeps numbers legible over curves and grid lines.
+        // A backing in the background color keeps numbers legible over curves and grid lines. Looking up
+        // the color takes time, so it is only done once.
+        let backing = context.resolve(.color(Color(nsColor: .textBackgroundColor).opacity(0.8)))
         func draw(_ text: GraphicsContext.ResolvedText, in frame: CGRect) {
             context.fill(
                 Path(roundedRect: frame.insetBy(dx: -2, dy: 0), cornerRadius: 3),
-                with: .color(Color(nsColor: .textBackgroundColor).opacity(0.8))
+                with: backing
             )
             context.draw(text, in: frame)
         }
 
         // On the other side of the axis than the numbers.
-        func name(_ text: String) -> (text: GraphicsContext.ResolvedText, size: CGSize) {
-            let text = context.resolve(
-                Text(text).font(.system(.title3, design: .serif).italic()).foregroundStyle(.primary)
-            )
-            return (text, text.measure(in: size))
-        }
-        let xName = name("x"), yName = name("y")
+        let xName = context.measured(.axisName("x"), in: size)
+        let yName = context.measured(.axisName("y"), in: size)
         let xFrame = CGRect(
             origin: CGPoint(
-                x: size.width - xName.size.width - 2 * margin,
+                x: visibleWidth - xName.size.width - 2 * margin,
                 y: (origin.y - xName.size.height - margin)
-                    .clamped(to: margin...max(margin, size.height - xName.size.height - margin))
+                    .clamped(fitting: xName.size.height, in: size.height, margin: margin)
             ),
             size: xName.size
         )
         var yFrame = CGRect(
             origin: CGPoint(
                 x: (origin.x + 2 * margin)
-                    .clamped(to: margin...max(margin, size.width - yName.size.width - margin)),
+                    .clamped(fitting: yName.size.width, in: visibleWidth, margin: margin),
                 y: margin
             ),
             size: yName.size
@@ -263,87 +279,44 @@ struct GraphView: View {
         // Both are in the top right corner if the axes are.
         if yFrame.insetBy(dx: -margin, dy: 0).intersects(xFrame) { yFrame.origin.y = xFrame.maxY }
 
-        /// Names go first where they meet, which is when an axis is at the edge.
-        func drawNumber(_ text: GraphicsContext.ResolvedText, in frame: CGRect) {
-            let area = frame.insetBy(dx: -4, dy: -2)
-            guard !area.intersects(xFrame), !area.intersects(yFrame) else { return }
-            draw(text, in: frame)
-        }
-
-        for index in columnIndices(step: spacing.major, size: size) where index != 0 {
-            let value = Double(index) * spacing.major
-            let label = resolve(value)
-            let x = viewport.screenPoint(x: value, y: 0, in: size).x - label.size.width / 2
-            let lowest = max(margin, size.height - label.size.height - margin)
-            let y = (origin.y + margin).clamped(to: margin...lowest)
-            drawNumber(label.text, in: CGRect(origin: CGPoint(x: x, y: y), size: label.size))
-        }
-        for index in rowIndices(step: spacing.major, size: size) where index != 0 {
-            let value = Double(index) * spacing.major
-            let label = resolve(value)
-            let y = viewport.screenPoint(x: 0, y: value, in: size).y - label.size.height / 2
-            let rightmost = max(margin, size.width - label.size.width - margin)
-            let x = (origin.x - label.size.width - margin).clamped(to: margin...rightmost)
-            drawNumber(label.text, in: CGRect(origin: CGPoint(x: x, y: y), size: label.size))
+        for axis in [MathExpression.Axis.horizontal, .vertical] {
+            for (index, position) in gridLines(across: axis, step: spacing.major, size: size)
+            where index != 0 {
+                let (text, textSize) = context.measured(
+                    Text(spacing.label(for: Double(index) * spacing.major))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary),
+                    in: size
+                )
+                let place = axis == .horizontal
+                    ? CGPoint(
+                        x: position - textSize.width / 2,
+                        y: (origin.y + margin)
+                            .clamped(fitting: textSize.height, in: size.height, margin: margin)
+                    )
+                    : CGPoint(
+                        x: (origin.x - textSize.width - margin)
+                            .clamped(fitting: textSize.width, in: visibleWidth, margin: margin),
+                        y: position - textSize.height / 2
+                    )
+                let frame = CGRect(origin: place, size: textSize), area = frame.insetBy(dx: -4, dy: -2)
+                // Names go first where they meet, which is when an axis is at the edge.
+                guard !area.intersects(xFrame), !area.intersects(yFrame) else { continue }
+                draw(text, in: frame)
+            }
         }
         draw(xName.text, in: xFrame)
         draw(yName.text, in: yFrame)
     }
 
-    /// Labels that would cover another label or point are left out; the search panel lists them all.
-    /// With hundreds of points there is no room for labels, so it only tries the first ones.
     private func drawMarkers(in context: GraphicsContext, size: CGSize) {
-        let background = Color(nsColor: .textBackgroundColor)
-        let bounds = CGRect(origin: .zero, size: size)
-        let points = markers
-            .map { (marker: $0, center: viewport.screenPoint(x: $0.x, y: $0.y, in: size)) }
-            .filter { bounds.insetBy(dx: -6, dy: -6).contains($0.center) }
-        // The highlighted one gets its label first.
-        let byPriority = points.filter(\.marker.isHighlighted)
-            + points.filter { !$0.marker.isHighlighted }
-
-        let dots = points.prefix(100).map {
-            CGRect(x: $0.center.x - 6, y: $0.center.y - 6, width: 12, height: 12)
-        }
-        var labelFrames: [CGRect] = []
-        var highlightedLabel: (() -> Void)?
-        for (marker, center) in byPriority.prefix(100) {
-            let text = context.resolve(
-                Text(marker.label()).font(.callout.monospacedDigit()).foregroundStyle(.primary)
-            )
-            let textSize = text.measure(in: size)
-            let width = textSize.width + 12, height = textSize.height + 4
-            let gap = marker.isHighlighted ? 12.0 : 9
-            // Above the point, or else below it.
-            let frames = [center.y - height - gap, center.y + gap].map { y in
-                CGRect(
-                    x: (center.x - width / 2).clamped(to: 4...max(4, size.width - width - 4)), y: y,
-                    width: width, height: height
-                )
-            }.filter { $0.minY >= 4 }
-            let free = frames.first { frame in
-                !labelFrames.contains { $0.intersects(frame) } && !dots.contains { $0.intersects(frame) }
-            }
-            guard let frame = free ?? (marker.isHighlighted ? frames.first : nil) else { continue }
-            labelFrames.append(frame)
-            let drawLabel = {
-                let shape = Path(roundedRect: frame, cornerRadius: height / 2)
-                context.fill(shape, with: .color(background.opacity(0.9)))
-                context.stroke(shape, with: .color(.primary.opacity(0.15)), lineWidth: 1)
-                context.draw(text, in: frame.insetBy(dx: 6, dy: 2))
-            }
-            if marker.isHighlighted { highlightedLabel = drawLabel } else { drawLabel() }
-        }
-        for (marker, center) in byPriority.reversed() {
-            let radius = marker.isHighlighted ? 8.0 : 5
-            let dot = CGRect(
-                x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius
-            )
-            context.fill(Path(ellipseIn: dot.insetBy(dx: -2, dy: -2)), with: .color(background))
-            context.fill(Path(ellipseIn: dot), with: .color(markerColor))
-        }
-        // It may have had no free place, so nothing may cover it.
-        highlightedLabel?()
+        context.drawMarkers(
+            markers.map { marker in
+                let center = viewport.screenPoint(x: marker.point.x, y: marker.point.y, in: size)
+                return (center, marker.isHighlighted, marker.label)
+            },
+            color: markerColor, visibleSize: visibleSize(of: size)
+        )
     }
 
     /// The point held with the mouse, and a popup with its value. The popup stays in view when the
@@ -351,7 +324,6 @@ struct GraphView: View {
     private func drawTrace(in context: GraphicsContext, size: CGSize) {
         let tracer = CurveTracer(viewport: viewport, size: size)
         guard let trace, let traced = tracer.point(for: trace, in: functions) else { return }
-        let background = Color(nsColor: .textBackgroundColor)
         let format = CurveAnalyzer(viewport: viewport, size: size).formatted
 
         let center: CGPoint
@@ -364,51 +336,15 @@ struct GraphView: View {
             }
             if let radius = traced.radius { lines.insert("r = \(format(radius))", at: 0) }
             label = lines.joined(separator: "\n")
-            // Core Graphics misbehaves with astronomically distant points.
-            if CGRect(origin: .zero, size: size).insetBy(dx: -9, dy: -9).contains(center) {
-                let dot = CGRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12)
-                context.fill(Path(ellipseIn: dot.insetBy(dx: -2, dy: -2)), with: .color(background))
-                context.fill(Path(ellipseIn: dot), with: .color(traced.function.color))
-            }
+            context.drawDot(at: center, radius: 6, color: traced.function.color)
         } else {
             center = trace.pointer
-            let name = traced.axis == .horizontal ? "x" : "y"
-            label = "\(name) = \(format(traced.input))\nUndefined"
+            label = "\(traced.axis.name) = \(format(traced.input))\nUndefined"
         }
 
-        let text = context.resolve(
-            Text(label).font(.body.monospacedDigit()).foregroundStyle(.primary)
+        context.drawPopup(
+            label, at: center, color: traced.function.color, visibleSize: visibleSize(of: size)
         )
-        let textSize = text.measure(in: size)
-        // Wide enough for most values, so it doesn't change size all the time.
-        let width = max(textSize.width, 104) + 20, height = textSize.height + 12, gap = 14.0
-        let anchor = CGPoint(
-            x: center.x.clamped(to: 0...size.width), y: center.y.clamped(to: 0...size.height)
-        )
-        let isAbove = anchor.y - gap - height >= 4
-        let frame = CGRect(
-            x: (anchor.x - width / 2).clamped(to: 4...max(4, size.width - width - 4)),
-            y: isAbove ? anchor.y - gap - height : anchor.y + gap,
-            width: width, height: height
-        )
-        let shape = Path(roundedRect: frame, cornerRadius: 8)
-        context.fill(shape, with: .color(background.opacity(0.95)))
-        context.stroke(shape, with: .color(traced.function.color), lineWidth: 1.5)
-        context.draw(text, in: frame.insetBy(dx: 10, dy: 6))
-    }
-
-    // MARK: Visible grid lines, as multiples of `step`
-
-    private func columnIndices(step: Double, size: CGSize) -> ClosedRange<Int> {
-        let left = viewport.mathPoint(at: .zero, in: size).x
-        let right = viewport.mathPoint(at: CGPoint(x: size.width, y: 0), in: size).x
-        return Int(floor(left / step))...Int(ceil(right / step))
-    }
-
-    private func rowIndices(step: Double, size: CGSize) -> ClosedRange<Int> {
-        let top = viewport.mathPoint(at: .zero, in: size).y
-        let bottom = viewport.mathPoint(at: CGPoint(x: 0, y: size.height), in: size).y
-        return Int(floor(bottom / step))...Int(ceil(top / step))
     }
 }
 

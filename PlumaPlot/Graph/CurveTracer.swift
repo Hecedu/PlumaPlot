@@ -4,7 +4,6 @@
 //
 
 import CoreGraphics
-import Foundation
 
 /// A curve held with the mouse.
 struct CurveTrace {
@@ -37,7 +36,7 @@ struct CurveTracer {
 
     struct TracedPoint {
         let function: PlottedFunction
-        let axis: MathExpression.Axis
+        var axis = MathExpression.Axis.horizontal
         /// The x of the point, or the y on a sideways curve, or the angle or t on a parametric one.
         let input: Double
         /// The variable of a parametric curve.
@@ -55,23 +54,21 @@ struct CurveTracer {
         let sampler = CurveSampler(viewport: viewport, size: size)
         var closest: (distance: Double, trace: CurveTrace)?
 
-        for function in functions where function.isVisible {
-            if case .relation(let relation) = function.statement {
-                guard let point = closestPoint(on: relation, to: location) else { continue }
-                let distance = hypot(point.x - location.x, point.y - location.y)
-                guard distance <= closest?.distance ?? reach else { continue }
+        // In the order they are drawn, so the last one is on top.
+        for function in functions.reversed() where function.isVisible {
+            func offer(_ curve: CurveTrace.Curve, distance: Double, upTo limit: Double, offset: Double = 0) {
+                guard distance <= closest?.distance ?? limit else { return }
                 closest = (distance, CurveTrace(
-                    functionID: function.id, curve: .relation(relation), offset: 0,
-                    pointer: location
+                    functionID: function.id, curve: curve, offset: offset, pointer: location
                 ))
+            }
+            if case .relation(let relation) = function.statement,
+               let point = closestPoint(on: relation, to: location) {
+                offer(.relation(relation), distance: point.distance(to: location), upTo: reach)
             }
             if let curve = function.statement?.curve,
                let sample = closestSample(on: curve, to: location) {
-                let distance = hypot(sample.point.x - location.x, sample.point.y - location.y)
-                guard distance <= closest?.distance ?? reach else { continue }
-                closest = (distance, CurveTrace(
-                    functionID: function.id, curve: .parametric(curve), offset: 0, pointer: location
-                ))
+                offer(.parametric(curve), distance: sample.point.distance(to: location), upTo: reach)
             }
             for expression in curves(of: function) {
                 let position = location.position(along: expression.inputAxis)
@@ -79,14 +76,14 @@ struct CurveTracer {
                 let nearby = position - reach...position + reach
                 for segment in sampler.segments(for: expression, between: nearby) {
                     for (start, end) in zip(segment, segment.dropFirst()) {
-                        let point = location.closestPoint(from: start, to: end)
-                        let distance = hypot(point.x - location.x, point.y - location.y)
+                        let point = location.closestPoint(onLineFrom: start, to: end)
+                        let distance = point.distance(to: location)
+                        // Most are too far away. Checked before the curve is copied, for speed.
                         guard distance <= closest?.distance ?? reach else { continue }
-                        let offset = point.position(along: expression.inputAxis) - position
-                        closest = (distance, CurveTrace(
-                            functionID: function.id, curve: .expression(expression),
-                            offset: offset, pointer: location
-                        ))
+                        offer(
+                            .expression(expression), distance: distance, upTo: reach,
+                            offset: point.position(along: expression.inputAxis) - position
+                        )
                     }
                 }
             }
@@ -94,11 +91,8 @@ struct CurveTracer {
             for point in function.points {
                 let place = viewport.screenPoint(x: point.x, y: point.y, in: size)
                 let radius = function.thickness + 3
-                let distance = max(0, hypot(place.x - location.x, place.y - location.y) - radius)
-                guard distance <= closest?.distance ?? (reach - 5) else { continue }
-                closest = (distance, CurveTrace(
-                    functionID: function.id, curve: .point(point), offset: 0, pointer: location
-                ))
+                let distance = max(0, place.distance(to: location) - radius)
+                offer(.point(point), distance: distance, upTo: reach - 5)
             }
         }
         return closest?.trace
@@ -109,7 +103,7 @@ struct CurveTracer {
         case .function(let expression): [expression]
         case .equation(let equation):
             EquationSolver(viewport: viewport, size: size).lines(for: equation)
-        case .polar, .parametric, .points, .slider, .relation, .inequality, nil: []
+        case .polar, .parametric, .points, .slider, .relation, .inequality, .space, nil: []
         }
     }
 
@@ -117,13 +111,10 @@ struct CurveTracer {
     private func closestSample(
         on curve: some ParametricCurve, to location: CGPoint
     ) -> ParametricSampler.Sample? {
-        func distance(_ point: CGPoint) -> Double {
-            hypot(point.x - location.x, point.y - location.y)
-        }
         var closest: (distance: Double, start: Double, end: Double)?
         for line in ParametricCache.shared.lines(for: curve, viewport: viewport, size: size) {
             for (start, end) in zip(line, line.dropFirst()) {
-                let distance = distance(location.closestPoint(from: start.point, to: end.point))
+                let distance = location.distance(toLineFrom: start.point, to: end.point)
                 if distance < closest?.distance ?? .infinity {
                     closest = (distance, start.input, end.input)
                 }
@@ -133,54 +124,44 @@ struct CurveTracer {
 
         // The lines are straight, so the closest place may really be just past the end of one.
         let sampler = ParametricSampler(viewport: viewport, size: size)
-        func offset(at input: Double) -> Double {
-            let distance = distance(sampler.sample(curve, at: input).point)
+        func distance(at input: Double) -> Double {
+            let distance = sampler.sample(curve, at: input).point.distance(to: location)
             return distance.isFinite ? distance : .infinity
         }
         let length = closest.end - closest.start
-        var low = max(closest.start - length, curve.inputs.lowerBound)
-        var high = min(closest.end + length, curve.inputs.upperBound)
-        for _ in 0..<60 {
-            let (first, second) = (low + (high - low) / 3, high - (high - low) / 3)
-            if offset(at: first) <= offset(at: second) { high = second } else { low = first }
-        }
-        let inputs = [(low + high) / 2, closest.start, closest.end]
-        return inputs.min { offset(at: $0) < offset(at: $1) }.map { sampler.sample(curve, at: $0) }
+        let lowest = lowestInput(
+            of: distance, from: max(closest.start - length, curve.inputs.lowerBound),
+            to: min(closest.end + length, curve.inputs.upperBound), steps: 60
+        )
+        let inputs = [lowest, closest.start, closest.end]
+        return inputs.min { distance(at: $0) < distance(at: $1) }.map { sampler.sample(curve, at: $0) }
     }
 
     /// The point at a round input near this one.
     private func tracedPoint(
         on curve: some ParametricCurve, near start: Double, of function: PlottedFunction
     ) -> TracedPoint {
-        let step = 1e-6 * max(1, abs(start))
-        let (before, after) = (curve.point(at: start - step), curve.point(at: start + step))
-        let speed = hypot(after.x - before.x, after.y - before.y) / (2 * step)
-        var input = start
-        if speed.isFinite, speed > 0 {
-            let rounded = rounded(start, unit: 1 / (speed * viewport.scale))
-            let point = curve.point(at: rounded)
-            // Not past the end of the curve.
-            if curve.inputs.contains(rounded), point.x.isFinite, point.y.isFinite {
-                input = rounded
-            }
+        let rounded = Self.rounded(start, scale: viewport.scale) {
+            curve.point(at: $0).distance(to: curve.point(at: $1))
         }
+        // Not past the end of the curve.
+        let input = curve.inputs.contains(rounded) && curve.point(at: rounded).isFinite ? rounded : start
         let point = curve.point(at: input)
         return TracedPoint(
-            function: function, axis: .horizontal, input: input, inputName: curve.inputName,
-            radius: (curve as? PolarFunction)?.radius(at: input),
-            point: SearchPoint(x: point.x + 0, y: point.y + 0)
+            function: function, input: input, inputName: curve.inputName,
+            radius: (curve as? PolarFunction)?.radius(at: input), point: SearchPoint(point)
         )
     }
 
     private func closestPoint(on relation: MathRelation, to location: CGPoint) -> CGPoint? {
         let contour = ContourCache.shared.contour(of: relation, viewport: viewport, size: size)
-        let points = contour.segments.lazy.map { location.closestPoint(from: $0.start, to: $0.end) }
-        func distance(_ point: CGPoint) -> Double {
-            hypot(point.x - location.x, point.y - location.y)
+        let points = contour.segments.lazy.map { location.closestPoint(onLineFrom: $0.start, to: $0.end) }
+        func isCloser(_ one: CGPoint, _ other: CGPoint) -> Bool {
+            one.distance(to: location) < other.distance(to: location)
         }
-        let closest = points.min { distance($0) < distance($1) }
+        let closest = points.min(by: isCloser)
             .map { closestPoint(on: relation, to: location, near: $0) }
-        return ([closest] + contour.dots).compactMap { $0 }.min { distance($0) < distance($1) }
+        return ([closest] + contour.dots).compactMap { $0 }.min(by: isCloser)
     }
 
     /// Makes up for the contour being made of straight pieces, which would make the point stick to
@@ -191,16 +172,7 @@ struct CurveTracer {
         func difference(_ point: CGPoint) -> Double {
             relation.difference(at: viewport.mathPoint(at: point, in: size))
         }
-        func slope(at point: CGPoint) -> CGVector {
-            let step = 0.01
-            return CGVector(
-                dx: (difference(CGPoint(x: point.x + step, y: point.y))
-                    - difference(CGPoint(x: point.x - step, y: point.y))) / (2 * step),
-                dy: (difference(CGPoint(x: point.x, y: point.y + step))
-                    - difference(CGPoint(x: point.x, y: point.y - step))) / (2 * step)
-            )
-        }
-        let slope = slope(at: start)
+        let slope = slope(of: difference, at: start, step: 0.01)
         let steepness = hypot(slope.dx, slope.dy)
         guard steepness.isFinite, steepness > 0 else { return start }
         let normal = CGVector(dx: slope.dx / steepness, dy: slope.dy / steepness)
@@ -214,105 +186,71 @@ struct CurveTracer {
             }
             return point
         }
-        func distance(_ point: CGPoint) -> Double {
-            hypot(point.x - location.x, point.y - location.y)
-        }
         // Pieces are up to six points long.
-        var (low, high) = (-6.0, 6.0)
-        for _ in 0..<30 {
-            let (first, second) = (low + (high - low) / 3, high - (high - low) / 3)
-            if distance(point(first)) <= distance(point(second)) { high = second } else { low = first }
-        }
-        let result = point((low + high) / 2)
+        let result = point(lowestInput(of: { point($0).distance(to: location) }, from: -6, to: 6, steps: 30))
         let error = abs(difference(result)) / steepness
         // Corners and ends of curves have no direction to follow.
-        return error < 0.05 && distance(result) <= distance(start) + 0.05 ? result : start
+        let isClose = result.distance(to: location) <= start.distance(to: location) + 0.05
+        return error < 0.05 && isClose ? result : start
     }
 
     /// The point on the curve level with the pointer, or closest to it on a parametric curve and the
     /// curves of an equation in x and y. Nothing if the function is gone.
     func point(for trace: CurveTrace, in functions: [PlottedFunction]) -> TracedPoint? {
-        guard let function = functions.first(where: { $0.id == trace.functionID }),
-              function.isVisible
+        guard let function = functions.first(where: { $0.id == trace.functionID }), function.isVisible
         else { return nil }
-        let expression: MathExpression
         switch trace.curve {
-        case .expression(let held):
-            expression = held
+        case .expression(let expression):
+            let axis = expression.inputAxis
+            let position = (trace.pointer.position(along: axis) + trace.offset)
+                .clamped(to: 0...size.length(along: axis))
+            let place = viewport.mathPoint(at: CGPoint(x: position, y: position), in: size)
+            let input = rounded(place.position(along: axis))
+            let outcome = CurveAnalyzer(viewport: viewport, size: size).value(of: expression, at: input)
+            return TracedPoint(function: function, axis: axis, input: input, point: outcome.points.first)
         case .relation(let relation):
             guard let closest = closestPoint(on: relation, to: trace.pointer) else { return nil }
             let point = exactPoint(on: relation, near: closest)
-            return TracedPoint(function: function, axis: .horizontal, input: point.x, point: point)
+            return TracedPoint(function: function, input: point.x, point: point)
         case .parametric(let curve):
             guard let closest = closestSample(on: curve, to: trace.pointer) else { return nil }
             return tracedPoint(on: curve, near: closest.input, of: function)
         case .point(let point):
-            return TracedPoint(
-                function: function, axis: .horizontal, input: point.x,
-                point: SearchPoint(x: point.x + 0, y: point.y + 0)
-            )
+            return TracedPoint(function: function, input: point.x, point: SearchPoint(point))
         }
-        let axis = expression.inputAxis
-        let length = axis == .horizontal ? size.width : size.height
-        let position = (trace.pointer.position(along: axis) + trace.offset).clamped(to: 0...length)
-        let place = viewport.mathPoint(at: CGPoint(x: position, y: position), in: size)
-        let input = rounded(axis == .horizontal ? place.x : place.y)
-        let outcome = CurveAnalyzer(viewport: viewport, size: size).value(of: expression, at: input)
-        return TracedPoint(
-            function: function, axis: axis, input: input, point: outcome.points.first
-        )
     }
 
     /// Rounds the coordinate that changes the most along the curve, and calculates the other one.
     private func exactPoint(on relation: MathRelation, near location: CGPoint) -> SearchPoint {
         let place = viewport.mathPoint(at: location, in: size)
         let unit = 1 / viewport.scale
-        func change(_ dx: Double, _ dy: Double) -> Double {
-            abs(relation.difference(at: CGPoint(x: place.x + dx, y: place.y + dy))
-                - relation.difference(at: CGPoint(x: place.x - dx, y: place.y - dy)))
-        }
-        let isLevel = change(unit, 0) <= change(0, unit)
-        let input = rounded(isLevel ? place.x : place.y)
-        let start = isLevel ? place.y : place.x
-        func point(_ value: Double) -> CGPoint {
-            isLevel ? CGPoint(x: input, y: value) : CGPoint(x: value, y: input)
-        }
-        func isNegative(_ value: Double) -> Bool { relation.difference(at: point(value)) < 0 }
-
+        let slope = slope(of: relation.difference, at: place, step: unit)
+        let axis = abs(slope.dx) <= abs(slope.dy) ? MathExpression.Axis.horizontal : .vertical
+        let input = rounded(place.position(along: axis))
+        let start = place.position(along: axis.other)
+        func point(_ value: Double) -> CGPoint { CGPoint(input: input, value: value, along: axis) }
         // Rounding moves the point by a few screen points at most.
-        let step = 0.25 * unit
-        for index in 0..<40 {
-            for side in [1.0, -1] {
-                var near = start + side * Double(index) * step
-                var far = near + side * step
-                guard isNegative(near) != isNegative(far) else { continue }
-                for _ in 0..<60 {
-                    let middle = (near + far) / 2
-                    if isNegative(middle) == isNegative(near) { near = middle } else { far = middle }
-                }
-                let errors = [near, far].map { abs(relation.difference(at: point($0))) }
-                let result = point(errors[0] < errors[1] ? near : far)
-                return SearchPoint(x: result.x + 0, y: result.y + 0)
-            }
-        }
-        return SearchPoint(x: place.x + 0, y: place.y + 0)
+        let zero = closestZero(of: { relation.difference(at: point($0)) }, to: start, step: 0.25 * unit)
+        return SearchPoint(zero.map(point) ?? place)
     }
+
+    private func rounded(_ input: Double) -> Double { Self.rounded(input, unit: 1 / viewport.scale) }
 
     /// To the decimals that make a difference on screen, so it stops at 2 instead of 2.016667.
     ///
     /// - Parameter unit: The change of the input that moves the point by one screen point.
-    private func rounded(_ input: Double, unit: Double? = nil) -> Double {
-        let exponent = floor(log10(unit ?? 1 / viewport.scale) + 1e-9)
-        // Dividing by a whole number gives 0.1 where multiplying by 0.1 may not.
-        let factor = pow(10, abs(exponent))
-        return exponent < 0
-            ? (input * factor).rounded() / factor
-            : (input / factor).rounded() * factor
+    static func rounded(_ input: Double, unit: Double) -> Double {
+        input.rounded(toPowerOfTen: floor(log10(unit) + 1e-9))
     }
-}
 
-private extension CGPoint {
-    func position(along axis: MathExpression.Axis) -> Double {
-        axis == .horizontal ? x : y
+    /// Where a point moves along with its input, at a speed that differs. Unchanged if it doesn't move.
+    ///
+    /// - Parameters:
+    ///   - scale: Screen points per math unit.
+    ///   - distance: Between the points at two inputs.
+    static func rounded(_ input: Double, scale: Double, distance: (Double, Double) -> Double) -> Double {
+        let step = 1e-6 * max(1, abs(input))
+        let speed = distance(input - step, input + step) / (2 * step)
+        return speed.isFinite && speed > 0 ? rounded(input, unit: 1 / (speed * scale)) : input
     }
 }

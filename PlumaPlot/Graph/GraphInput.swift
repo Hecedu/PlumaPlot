@@ -9,21 +9,29 @@ import SwiftUI
 /// Reports mouse and trackpad input over the graph or a fractal, where the marked point takes the place
 /// of a curve. SwiftUI has no scroll wheel events.
 struct GraphInput: NSViewRepresentable {
-    let onPan: (CGSize) -> Void
+    var onPan: (CGSize) -> Void = { _ in }
     /// Called with a zoom factor and the pointer's location.
-    let onZoom: (Double, CGPoint) -> Void
+    var onZoom: (Double, CGPoint) -> Void = { _, _ in }
     /// Called instead for lines of a mouse wheel, which are visible jumps. Missing to treat them alike.
     var onZoomStep: ((Double, CGPoint) -> Void)?
+    /// Called instead of `onPan` with Shift. Missing to treat both alike.
+    var onMove: ((CGSize) -> Void)?
+    /// Called with the angle two fingers turn on the trackpad, in radians and counterclockwise, and the
+    /// pointer's location.
+    var onRotate: (Double, CGPoint) -> Void = { _, _ in }
+    /// Called with the pointer's location when the fingers are lifted.
+    var onRotateEnd: (CGPoint) -> Void = { _ in }
     /// Called when the mouse is released, unless it was tracing.
     var onPanEnd: () -> Void = {}
     var isOnCurve: (CGPoint) -> Bool = { _ in false }
     /// Called when the mouse is pressed. Returns whether there is a curve to trace; if not, dragging
     /// pans.
     var onTraceStart: (CGPoint) -> Bool = { _ in false }
+    /// Called instead when the mouse is pressed with Command. Returns whether something is there now, to
+    /// be traced; if not, it is like without Command.
+    var onPlace: (CGPoint) -> Bool = { _ in false }
     var onTrace: (CGPoint) -> Void = { _ in }
     var onTraceEnd: () -> Void = {}
-    /// Called when the mouse is released where it was pressed, unless that was on a curve.
-    var onClick: (CGPoint) -> Void = { _ in }
     /// Shown away from curves.
     var cursor = NSCursor.openHand
     /// Shown on curves.
@@ -32,48 +40,22 @@ struct GraphInput: NSViewRepresentable {
     var traceCursor = NSCursor.pointingHand
     /// Whether holding the mouse after a double-click zooms in at the pointer, or out with Option.
     var zoomsWhileHolding = false
-    /// Called before that zooms, after `onClick` for the first click.
-    var onHoldZoomStart: () -> Void = {}
+    @AppStorage(AppSettings.zoomSpeed) private var zoomSpeed
 
-    func makeNSView(context: Context) -> InputView {
-        InputView()
-    }
+    func makeNSView(context: Context) -> InputView { InputView() }
 
     func updateNSView(_ view: InputView, context: Context) {
-        view.onPan = onPan
-        view.onZoom = onZoom
-        view.onZoomStep = onZoomStep
-        view.onPanEnd = onPanEnd
-        view.isOnCurve = isOnCurve
-        view.onTraceStart = onTraceStart
-        view.onTrace = onTrace
-        view.onTraceEnd = onTraceEnd
-        view.onClick = onClick
-        view.cursor = cursor
-        view.curveCursor = curveCursor
-        view.traceCursor = traceCursor
-        view.zoomsWhileHolding = zoomsWhileHolding
-        view.onHoldZoomStart = onHoldZoomStart
+        view.input = self
+        view.zoomSpeed = zoomSpeed.clamped(to: AppSettings.zoomSpeedRange)
     }
 
     final class InputView: NSView {
-        var onPan: (CGSize) -> Void = { _ in }
-        var onZoom: (Double, CGPoint) -> Void = { _, _ in }
-        var onZoomStep: ((Double, CGPoint) -> Void)?
-        var onPanEnd: () -> Void = {}
-        var isOnCurve: (CGPoint) -> Bool = { _ in false }
-        var onTraceStart: (CGPoint) -> Bool = { _ in false }
-        var onTrace: (CGPoint) -> Void = { _ in }
-        var onTraceEnd: () -> Void = {}
-        var onClick: (CGPoint) -> Void = { _ in }
-        var cursor = NSCursor.openHand {
-            didSet { if cursor != oldValue { window?.invalidateCursorRects(for: self) } }
+        var input = GraphInput() {
+            didSet { if input.cursor != oldValue.cursor { window?.invalidateCursorRects(for: self) } }
         }
-        var curveCursor = NSCursor.pointingHand
-        var traceCursor = NSCursor.pointingHand
 
-        var zoomsWhileHolding = false
-        var onHoldZoomStart: () -> Void = {}
+        /// Multiplies how far scrolling zooms.
+        var zoomSpeed = 1.0
 
         /// How often the scale doubles in a second of holding the mouse.
         private static let holdZoomSpeed = 2.0
@@ -88,10 +70,6 @@ struct GraphInput: NSViewRepresentable {
             var lastFrame: CFTimeInterval?
         }
 
-        /// How far the mouse may move during a click, as a hand is never quite still.
-        private static let clickDistance = 3.0
-        /// Where the mouse was pressed, unless it has moved further than that since.
-        private var clickStart: CGPoint?
         private var isMovingWindow = false
         private var isTracing = false
         private var isOverCurve = false {
@@ -111,7 +89,7 @@ struct GraphInput: NSViewRepresentable {
 
         override func resetCursorRects() {
             let graph = bounds.divided(atDistance: windowDragArea.height, from: .minYEdge).remainder
-            addCursorRect(graph, cursor: isOverCurve ? curveCursor : cursor)
+            addCursorRect(graph, cursor: isOverCurve ? input.curveCursor : input.cursor)
         }
 
         override func updateTrackingAreas() {
@@ -124,7 +102,7 @@ struct GraphInput: NSViewRepresentable {
         }
 
         override func mouseMoved(with event: NSEvent) {
-            isOverCurve = isOnCurve(location(of: event))
+            isOverCurve = input.isOnCurve(location(of: event))
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -135,13 +113,13 @@ struct GraphInput: NSViewRepresentable {
                 window?.performDrag(with: event)
                 return
             }
-            if zoomsWhileHolding, event.clickCount > 1 {
+            let isPlaced = event.modifierFlags.contains(.command) && input.onPlace(location(of: event))
+            if !isPlaced, input.zoomsWhileHolding, event.clickCount > 1 {
                 startZooming(with: event)
                 return
             }
-            isTracing = onTraceStart(location(of: event))
-            clickStart = isTracing ? nil : location(of: event)
-            (isTracing ? traceCursor : .closedHand).push()
+            isTracing = isPlaced || input.onTraceStart(location(of: event))
+            (isTracing ? input.traceCursor : .closedHand).push()
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -151,14 +129,11 @@ struct GraphInput: NSViewRepresentable {
                 holdZoom?.pointer = location
                 return
             }
-            if let start = clickStart,
-               hypot(location.x - start.x, location.y - start.y) > Self.clickDistance {
-                clickStart = nil
-            }
             if isTracing {
-                onTrace(location)
+                input.onTrace(location)
             } else {
-                onPan(CGSize(width: event.deltaX, height: event.deltaY))
+                let pan = event.modifierFlags.contains(.shift) ? input.onMove ?? input.onPan : input.onPan
+                pan(CGSize(width: event.deltaX, height: event.deltaY))
             }
         }
 
@@ -169,17 +144,14 @@ struct GraphInput: NSViewRepresentable {
                 stopZooming()
                 return
             }
-            if isTracing { onTraceEnd() } else { onPanEnd() }
+            if isTracing { input.onTraceEnd() } else { input.onPanEnd() }
             isTracing = false
-            if let clickStart { onClick(clickStart) }
-            clickStart = nil
         }
 
         // MARK: Zooming by holding the mouse
 
         private func startZooming(with event: NSEvent) {
             stopZooming()
-            onHoldZoomStart()
             let isZoomingOut = event.modifierFlags.contains(.option)
             (isZoomingOut ? NSCursor.zoomOut : .zoomIn).push()
             holdZoom = HoldZoom(
@@ -205,7 +177,7 @@ struct GraphInput: NSViewRepresentable {
 
         func continueZooming(for seconds: Double) {
             guard let holdZoom else { return }
-            onZoom(exp2(holdZoom.direction * Self.holdZoomSpeed * seconds), holdZoom.pointer)
+            input.onZoom(exp2(holdZoom.direction * Self.holdZoomSpeed * seconds), holdZoom.pointer)
         }
 
         /// The view may go away with the mouse still pressed, such as when switching modes.
@@ -219,13 +191,19 @@ struct GraphInput: NSViewRepresentable {
             // the mouse wheel send events that look like a trackpad's.
             // Precise deltas are in points, others in lines.
             let isPrecise = event.hasPreciseScrollingDeltas
-            let factor = exp(event.scrollingDeltaY * (isPrecise ? 0.005 : 0.1))
-            let zoom = isPrecise ? onZoom : onZoomStep ?? onZoom
+            let factor = exp(event.scrollingDeltaY * (isPrecise ? 0.005 : 0.1) * zoomSpeed)
+            let zoom = isPrecise ? input.onZoom : input.onZoomStep ?? input.onZoom
             zoom(factor, location(of: event))
         }
 
         override func magnify(with event: NSEvent) {
-            onZoom(1 + event.magnification, location(of: event))
+            input.onZoom(1 + event.magnification, location(of: event))
+        }
+
+        override func rotate(with event: NSEvent) {
+            let location = location(of: event)
+            if event.rotation != 0 { input.onRotate(Double(event.rotation) * .pi / 180, location) }
+            if !event.phase.isDisjoint(with: [.ended, .cancelled]) { input.onRotateEnd(location) }
         }
 
         private func location(of event: NSEvent) -> CGPoint {
